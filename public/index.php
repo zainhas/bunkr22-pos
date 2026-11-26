@@ -433,7 +433,7 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
 /* ---------------- constants ---------------- */
 const CHANNELS = ["Direct","Phone","WhatsApp","Foodpanda"];
 function getChannels(){ return [...new Set([...CHANNELS, ...(state?.platforms||[]).map(p=>String(p.name||"").trim()).filter(Boolean)])]; }
-const PAYMENT_METHODS = ["Cash","Card","Bank Transfer","JazzCash/Easypaisa","Foodpanda/Platform","Owner / No Charge","Other"];
+const PAYMENT_METHODS = ["Cash","Card","Bank Transfer","JazzCash/Easypaisa","Credit","Foodpanda/Platform","Owner / No Charge","Other"];
 const OWNER_NAMES = ["Mustafa","Ayaan"];
 const ORDER_STATUSES = ["Accepted","Cancelled"];
 const UNITS = ["g","kg","ml","l","pcs","pack","bottle","dozen"];
@@ -472,6 +472,14 @@ function orderSequenceValue(order){
   const match = String(order?.orderNumber || "").match(/(\d+)\s*$/);
   return match ? Number(match[1]) : 0;
 }
+// Assign after-midnight orders to the previous restaurant business date.
+function businessDateForRecord(record){
+ const date=String(record?.date||''), time=String(record?.time||'00:00').slice(0,5), start=String(state?.settings?.businessDayStart||'17:00');
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time)) return date;
+ if(time<start){const d=new Date(date+'T00:00:00');d.setDate(d.getDate()-1);return localISODate(d);}
+ return date;
+}
+function currentBusinessDate(){const d=new Date();if(localTimeInputValue()<String(state?.settings?.businessDayStart||'17:00'))d.setDate(d.getDate()-1);return localISODate(d);}
 // Calendar helpers use the browser's local timezone.
 function localISODate(date=new Date()){
   const y=date.getFullYear(), m=String(date.getMonth()+1).padStart(2,"0"), d=String(date.getDate()).padStart(2,"0");
@@ -572,7 +580,7 @@ function migrateState(){
   });
   if(!state.menuCategories.length) state.menuCategories=["Uncategorized"];
   if(!state.menuCategories.includes("DEALS")) state.menuCategories.push("DEALS");
-  state.orders ||= []; state.platformSettlements ||= []; state.purchases ||= []; state.expenses ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
+  state.orders ||= []; state.platformSettlements ||= []; state.credits ||= []; state.purchases ||= []; state.expenses ||= []; state.moneyMovements ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
   // Owner orders are identified on each order; old orders remain normal sales.
   state.orders.forEach(o=>{ if(o.ownerName==null) o.ownerName=""; if(o.ownerCost==null) o.ownerCost=Number(o.cogs)||0; if(o.status!=="Cancelled") o.status="Accepted"; });
   rebuildInventoryCostsFromPurchases();
@@ -581,6 +589,7 @@ function migrateState(){
   s.restaurantName ||= 'Bunkr22'; s.brandLogo ||= ''; s.currencySymbol ||= 'Rs.'; s.orderPrefix ||= 'ORD';
   if(typeof s.shiftOn!=="boolean") s.shiftOn=false;
   s.shiftStart ||= ""; s.shiftEnd ||= "";
+  s.businessDayStart ||= "17:00"; s.businessDayEnd ||= "06:00";
   if(typeof s.autoPrintReceipt!=="boolean") s.autoPrintReceipt=true;
   if(!Number.isFinite(Number(s.orderCounter))) s.orderCounter=1001;
 
@@ -655,6 +664,8 @@ function resetCurrentPage(){
     view.ordersFilter={};
   }else if(view.nav==="ownerOrders"){
     view.ownerFilter="All";
+  }else if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow"){
+    view.moneyRange="today"; view.moneyCustom={from:null,to:null};
   }else if(view.nav==="pl"){
     view.plRange="today";
     view.plCustom={from:null,to:null};
@@ -673,7 +684,17 @@ function resetCurrentPage(){
 /* ---------------- computed helpers ---------------- */
 function getIngredient(id){ return state.ingredients.find(i=>i.id===id); }
 function getMenuItem(id){ return state.menu.find(m=>m.id===id); }
-function getPlatform(channel){ return state.platforms.find(p=>p.name===channel) || {commissionPercent:0,fixedCommission:0,taxOnCommission:0}; }
+function getPlatform(channel){
+  const wanted=String(channel||"").trim().toLowerCase();
+  return (state.platforms||[]).find(p=>String(p.name||"").trim().toLowerCase()===wanted) || {commissionPercent:0,fixedCommission:0,taxOnCommission:0};
+}
+function calculatePlatformCommission(netSale, channel){
+  const plat=getPlatform(channel);
+  const base=Math.max(0,Number(netSale)||0);
+  const commission=base*(Number(plat.commissionPercent)||0)/100+(Number(plat.fixedCommission)||0);
+  const tax=commission*(Number(plat.taxOnCommission)||0)/100;
+  return Math.max(0,commission+tax);
+}
 
 // Channel-specific selling price. Direct/other channels use the normal menu price.
 // Foodpanda can have its own price so platform commission is calculated on the Panda price.
@@ -724,12 +745,7 @@ function channelProfit(item, channel){
   const price=getMenuItemPrice(item,channel);
   const cost=menuItemFoodCost(item);
   const isPanda=String(channel||'').toLowerCase()==='foodpanda';
-  let commission=0;
-  if(isPanda){
-    const plat=getPlatform(channel);
-    commission=price*(Number(plat.commissionPercent)||0)/100+(Number(plat.fixedCommission)||0);
-    if(Number(plat.taxOnCommission)>0) commission+=commission*(Number(plat.taxOnCommission)/100);
-  }
+  const commission=isPanda?calculatePlatformCommission(price,channel):0;
   return {price,cost,commission,profit:price-cost-commission};
 }
 function stockStatus(ing){
@@ -795,7 +811,7 @@ function computeOrderCOGS(order){
     if(oi.dealId){ cogs += (Number.isFinite(Number(oi.dealCostSnapshot))?Number(oi.dealCostSnapshot):dealLineCost(getDeal(oi.dealId)))*Number(oi.qty||0); return; }
     const menuItem = getMenuItem(oi.menuItemId);
     if(!menuItem) return;
-    cogs += (menuItemFoodCost(menuItem)+(oi.modifiers||[]).reduce((sum,x)=>sum+(Number(x.cost)||0),0))*oi.qty;
+    cogs += (menuItemFoodCost(menuItem)+(oi.modifiers||[]).reduce((sum,x)=>sum+(Number(x.cost)||0)*(Number(x.qty)||1),0))*oi.qty;
   });
   return cogs;
 }
@@ -804,7 +820,7 @@ function computeCartCOGS(cart){
   (cart||[]).forEach(line=>{
     if(line.dealId){ cogs += (Number.isFinite(Number(line.dealCostSnapshot))?Number(line.dealCostSnapshot):dealLineCost(getDeal(line.dealId)))*Number(line.qty||0); return; }
     const menuItem=getMenuItem(line.menuItemId);
-    if(menuItem) cogs += (menuItemFoodCost(menuItem)+(line.modifiers||[]).reduce((sum,x)=>sum+(Number(x.cost)||0),0))*Number(line.qty||0);
+    if(menuItem) cogs += (menuItemFoodCost(menuItem)+(line.modifiers||[]).reduce((sum,x)=>sum+(Number(x.cost)||0)*(Number(x.qty)||1),0))*Number(line.qty||0);
   });
   return cogs;
 }
@@ -817,9 +833,9 @@ function calcOrderTotals(cart, opts){
   else discountAmount = Number(opts.discountValue||0);
   discountAmount = Math.min(discountAmount, subtotal);
   const netSale = subtotal - discountAmount;
-  const plat = getPlatform(opts.channel);
-  let commission = netSale*(plat.commissionPercent||0)/100 + (plat.fixedCommission||0);
-  if(plat.taxOnCommission) commission += commission*(plat.taxOnCommission/100);
+  // Apply the selected channel's configured platform fee before profit is calculated.
+  // Foodpanda's percentage is calculated on discounted net item sales.
+  const commission = calculatePlatformCommission(netSale,opts.channel);
   const taxAmount = opts.enableTax ? netSale*(opts.taxRate||0)/100 : 0;
   const serviceAmount = opts.enableService ? netSale*(opts.serviceRate||0)/100 : 0;
   const deliveryCharge = Number(opts.deliveryCharge||0);
@@ -900,7 +916,9 @@ function sidebarHTML(){
     {k:"pos",label:"New Order / POS",icon:"pos"},
     {k:"orders",label:"Order History",icon:"orders",badge:pendingCount},
     {k:"ownerOrders",label:"Owner Orders",icon:"orders"},
-    {k:"settlements",label:"Platform Settlements",icon:"pl"},
+    {k:"settlements",label:"Foodpanda Settlement",icon:"pl"},
+    {k:"moneyFlow",label:"Money Flow",icon:"pl"},
+    {k:"credits",label:"Credit Accounts",icon:"orders",badge:(state.credits||[]).filter(c=>Number(c.balance)>0).length},
     {k:"menu",label:"Menu / Products",icon:"menu"},
     {k:"deals",label:"Deals Management",icon:"menu"},
     {k:"recipes",label:"Recipes & Food Cost",icon:"recipe"},
@@ -946,7 +964,9 @@ function topbarHTML(){
     pos:["New Order","Build an order and send it to the kitchen"],
     orders:["Order History","Every order, searchable and reprintable"],
     ownerOrders:["Owner Orders","Free owner orders and their actual food cost"],
-    settlements:["Platform Settlements","Record Foodpanda and other delivery-app payouts"],
+    settlements:["Foodpanda Settlement","Record only Foodpanda payouts received"],
+    moneyFlow:["Money Flow","Track cash and bank receipts, spending, transfers and balances together"],
+    credits:["Credit Accounts","Track unpaid customer balances and payment history"],
     menu:["Menu & Products","Items, pricing and availability"],
     deals:["Deals Management","Build combo deals and calculate their food cost and profit"],
     recipes:["Recipes & Food Cost","What each dish costs to make"],
@@ -980,6 +1000,10 @@ function viewHTML(){
     case "orders": return renderOrders();
     case "ownerOrders": return renderOwnerOrders();
     case "settlements": return renderPlatformSettlements();
+    case "moneyFlow":
+    case "cashFlow":
+    case "bankFlow": return renderMoneyFlow("Combined");
+    case "credits": return renderCredits();
     case "menu": return renderMenu();
     case "deals": return renderDeals();
     case "recipes": return renderRecipes();
@@ -996,38 +1020,79 @@ function viewHTML(){
   }
 }
 
+function creditAccountKey(c){return String(c.name||'').trim().toLowerCase()+'|'+String(c.phone||'').trim();}
+function creditAccounts(){
+ const map=new Map();
+ (state.credits||[]).forEach(c=>{
+  const key=creditAccountKey(c); if(!map.has(key))map.set(key,{key,name:String(c.name||'Unknown'),phone:String(c.phone||''),records:[],total:0,paid:0,balance:0});
+  const a=map.get(key);a.records.push(c);a.total+=Number(c.amount)||0;a.paid+=Number(c.paid)||0;a.balance+=Number(c.balance)||0;
+ });
+ return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name));
+}
+function renderCredits(){
+ state.credits||=[];const accounts=creditAccounts();const rows=[...state.credits].sort((a,b)=>(b.createdDate||'').localeCompare(a.createdDate||''));
+ const selected=view.creditAccountFilter||'';const account=accounts.find(a=>a.key===selected);const shown=account?rows.filter(c=>creditAccountKey(c)===selected):rows;
+ const due=accounts.reduce((a,c)=>a+c.balance,0),paid=accounts.reduce((a,c)=>a+c.paid,0);
+ return `<div class="grid g3" style="margin-bottom:16px"><div class="stat-card accent"><div class="label">Total Outstanding</div><div class="value">${fmtMoney(due)}</div></div><div class="stat-card ok"><div class="label">Total Payments Collected</div><div class="value">${fmtMoney(paid)}</div></div><div class="stat-card"><div class="label">Separate Customer Accounts</div><div class="value">${accounts.length}</div></div></div>
+ <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Customer Accounts</h3><span class="foot-note">Each person has an independent running account.</span></div><div class="tbl-wrap"><table><thead><tr><th>Account / Person</th><th class="num">Total Credit</th><th class="num">Payments</th><th class="num">Remaining Balance</th><th>Transactions</th><th></th></tr></thead><tbody>
+ ${accounts.map(a=>`<tr style="${selected===a.key?'background:rgba(255,106,42,.08)':''}"><td><b>${esc(a.name)}</b><div class="foot-note">${esc(a.phone||'')}</div></td><td class="num">${fmtMoney(a.total)}</td><td class="num">${fmtMoney(a.paid)}</td><td class="num"><b>${fmtMoney(a.balance)}</b></td><td class="num">${a.records.length}</td><td><button class="btn sm ${selected===a.key?'primary':'ghost'}" data-credit-account="${esc(a.key)}">${selected===a.key?'Opened':'Open Account'}</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No customer accounts yet.</td></tr>'}
+ </tbody></table></div></div>
+ <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Add Credit Record</h3><span class="foot-note">POS orders paid by Credit are added automatically.</span></div><div class="panel-body"><div class="form-grid">
+ <div class="field"><label>Customer / Account</label><input id="creditName" placeholder="Customer or company"></div><div class="field"><label>Phone</label><input id="creditPhone" placeholder="Optional"></div>
+ <div class="field"><label>Amount (Rs.)</label><input id="creditAmount" type="number" min="0.01" step="0.01"></div><div class="field"><label>Date</label><input id="creditDate" type="date" value="${todayISO()}"></div>
+ <div class="field" style="grid-column:1/-1"><label>Reference / Notes</label><input id="creditNote" placeholder="Invoice or details"></div></div><button class="btn primary" id="addCreditBtn">+ Save Credit</button></div></div>
+ <div class="panel"><div class="panel-head"><h3>${account?esc(account.name)+' — Account Ledger':'All Credit Transactions'}</h3>${account?'<button class="btn sm ghost" id="clearCreditAccount">Show All Accounts</button>':''}</div>${account?`<div class="panel-body"><div class="field-row" style="align-items:end;max-width:820px;margin:0;"><div class="field" style="margin:0;"><label>Receive payment for this account (balance ${fmtMoney(account.balance)})</label><input type="number" id="creditAccountPaymentAmount" min="0.01" max="${account.balance}" step="0.01" placeholder="Enter payment amount"></div><div class="field" style="margin:0;"><label>Received into</label><select id="creditAccountPaymentAccount"><option>Cash</option><option>Bank</option></select></div><button class="btn primary" id="receiveCreditAccountPayment" type="button">Receive Account Payment</button></div><div class="foot-note">Payment is automatically applied to the oldest unpaid credit entries first.</div></div>`:''}<div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Reference</th><th class="num">Credit</th><th class="num">Paid</th><th class="num">Balance</th><th>Receive Payment</th></tr></thead><tbody>
+ ${shown.map(c=>`<tr><td>${fmtDate(c.createdDate)} ${esc(c.createdTime||'')}</td><td><b>${esc(c.name||'')}</b><div class="foot-note">${esc(c.phone||c.orderNumber||'')}</div></td><td>${esc(c.reference||'')}</td><td class="num">${fmtMoney(c.amount)}</td><td class="num">${fmtMoney(c.paid)}</td><td class="num"><b>${fmtMoney(c.balance)}</b></td><td>${Number(c.balance)>0?`<div style="display:flex;gap:5px;min-width:260px;flex-wrap:wrap"><input type="number" min="0.01" max="${Number(c.balance)}" step="0.01" placeholder="Amount" data-credit-amount="${esc(c.id)}"><select data-credit-account-choice="${esc(c.id)}" style="width:86px"><option>Cash</option><option>Bank</option></select><button class="btn sm primary" data-credit-pay="${esc(c.id)}">Receive</button></div>`:'<span class="badge ok2">Cleared</span>'}</td></tr>
+ ${c.payments?.length?`<tr><td colspan="7"><details><summary>Payment history (${c.payments.length})</summary>${c.payments.map(p=>`<div class="foot-note" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${fmtDate(p.date)} · ${fmtMoney(p.amount)} · <select data-credit-payment-account="${esc(c.id)}|${esc(p.id)}"><option value="" ${!p.receivingAccount?'selected':''}>Unassigned</option><option value="Cash" ${p.receivingAccount==='Cash'?'selected':''}>Cash</option><option value="Bank" ${p.receivingAccount==='Bank'?'selected':''}>Bank</option></select></div>`).join('')}</details></td></tr>`:''}`).join('')||'<tr><td colspan="7" class="empty">No credit transactions for this account.</td></tr>'}
+ </tbody></table></div></div>`;
+}
+function bindCreditEvents(app){
+ const add=document.getElementById('addCreditBtn');if(add)add.onclick=()=>{const name=String(document.getElementById('creditName')?.value||'').trim(),amount=Number(document.getElementById('creditAmount')?.value||0);if(!name||amount<=0){toast('Enter a customer name and valid amount.');return;}mutate(()=>{state.credits||=[];state.credits.unshift({id:uid('credit'),name,phone:document.getElementById('creditPhone')?.value||'',reference:document.getElementById('creditNote')?.value||'',createdDate:document.getElementById('creditDate')?.value||todayISO(),amount,paid:0,balance:amount,payments:[]});view.creditAccountFilter=creditAccountKey(state.credits[0]);});toast('Credit saved');};
+ app.querySelectorAll('[data-credit-account]').forEach(btn=>btn.onclick=()=>{view.creditAccountFilter=btn.dataset.creditAccount;render();});
+ const accountPay=document.getElementById('receiveCreditAccountPayment');if(accountPay)accountPay.onclick=()=>{const key=view.creditAccountFilter,amount=Number(document.getElementById('creditAccountPaymentAmount')?.value||0),account=creditAccounts().find(a=>a.key===key);if(!account||amount<=0||amount>account.balance+0.0001){toast('Enter a valid payment not greater than this account balance.');return;}mutate(()=>{let remaining=amount;const entries=[...account.records].filter(c=>Number(c.balance)>0).sort((a,b)=>(a.createdDate||'').localeCompare(b.createdDate||'')||(a.createdTime||'').localeCompare(b.createdTime||''));entries.forEach(c=>{if(remaining<=0)return;const applied=Math.min(Number(c.balance)||0,remaining);c.paid=Number(c.paid||0)+applied;c.balance=Math.max(0,Number(c.amount||0)-c.paid);c.payments||=[];c.payments.unshift({id:uid('cpay'),date:todayISO(),amount:applied,accountPayment:true,receivingAccount:document.getElementById('creditAccountPaymentAccount')?.value||'Cash'});remaining-=applied;});});toast('Account payment recorded');};
+ app.querySelectorAll('[data-credit-payment-account]').forEach(sel=>sel.onchange=()=>{
+   const [creditId,paymentId]=sel.dataset.creditPaymentAccount.split('|');
+   const credit=(state.credits||[]).find(x=>String(x.id)===creditId);
+   const payment=(credit?.payments||[]).find(x=>String(x.id)===paymentId);
+   if(!payment)return;
+   mutate(()=>{payment.receivingAccount=sel.value;});
+   toast('Credit collection account updated');
+ });
+ const clear=document.getElementById('clearCreditAccount');if(clear)clear.onclick=()=>{view.creditAccountFilter='';render();};
+ app.querySelectorAll('[data-credit-pay]').forEach(btn=>btn.onclick=()=>{const id=btn.dataset.creditPay,c=(state.credits||[]).find(x=>String(x.id)===String(id)),amount=Number(app.querySelector(`[data-credit-amount="${CSS.escape(id)}"]`)?.value||0);if(!c||amount<=0||amount>Number(c.balance||0)){toast('Enter a valid payment not greater than the balance.');return;}mutate(()=>{c.paid=Number(c.paid||0)+amount;c.balance=Math.max(0,Number(c.amount||0)-c.paid);c.payments||=[];c.payments.unshift({id:uid('cpay'),date:todayISO(),amount,receivingAccount:app.querySelector('[data-credit-account-choice="'+CSS.escape(id)+'"]')?.value||'Cash'});});toast('Payment recorded');});
+}
 /* ==================================================================
    DELIVERY PLATFORM SETTLEMENTS
 ================================================================== */
+function platformOrderExpected(o){return Math.max(0,Number(o.total||0)-Number(o.commission||0));}
+function platformOrderSettled(id){
+ let paid=0;for(const r of state.platformSettlements||[]){if((r.orderIds||[]).map(String).includes(String(id)))return Infinity;paid+=Number(r.allocations?.[String(id)]||0);}return paid;
+}
 function platformSettlementStats(platformName, from, to){
-  const usedIds=new Set((state.platformSettlements||[]).flatMap(x=>x.orderIds||[]).map(String));
-  const orders=state.orders.filter(o=>o.channel===platformName && o.status!=="Cancelled" && !o.ownerName && o.date>=from && o.date<=to && !usedIds.has(String(o.id)));
-  const gross=orders.reduce((sum,o)=>sum+Number(o.total||0),0);
-  const commission=orders.reduce((sum,o)=>sum+Number(o.commission||0),0);
-  return {orders,gross,commission,expected:gross-commission};
+ const orders=state.orders.filter(o=>o.channel===platformName && o.status!=="Cancelled" && !o.ownerName && o.date>=from && o.date<=to).map(o=>{const expected=platformOrderExpected(o),settled=platformOrderSettled(o.id);return {...o,remaining:Math.max(0,expected-(Number.isFinite(settled)?settled:expected))};}).filter(o=>o.remaining>0.005);
+ const expected=orders.reduce((sum,o)=>sum+o.remaining,0);
+ const gross=orders.reduce((sum,o)=>{const full=platformOrderExpected(o);return sum+(full>0?Number(o.total||0)*(o.remaining/full):0);},0);
+ const commission=orders.reduce((sum,o)=>{const full=platformOrderExpected(o);return sum+(full>0?Number(o.commission||0)*(o.remaining/full):0);},0);
+ return {orders,gross,commission,expected};
 }
 function renderPlatformSettlements(){
   state.platformSettlements ||= [];
   const today=todayISO();
-  const draft=view.settlementDraft ||= {platform:state.platforms[0]?.name||"Foodpanda",from:today,to:today,payoutDate:today,amount:"",reference:"",notes:""};
-  const platformNames=[...new Set([...state.platforms.map(p=>p.name),...state.orders.map(o=>o.channel).filter(c=>c && c!=="Direct" && c!=="Phone" && c!=="WhatsApp")])];
-  if(!platformNames.includes(draft.platform)) draft.platform=platformNames[0]||"Foodpanda";
+  const draft=view.settlementDraft ||= {platform:"Foodpanda",from:today,to:today,payoutDate:today,amount:"",reference:"",notes:"",receivingAccount:"Bank"};
+  const platformNames=["Foodpanda"]; draft.platform="Foodpanda";
   const stats=platformSettlementStats(draft.platform,draft.from||today,draft.to||today);
   const received=Number(draft.amount)||0;
   const outstandingByPlatform=platformNames.map(name=>{
-    const all=state.orders.filter(o=>o.channel===name && o.status!=="Cancelled" && !o.ownerName);
-    const paidIds=new Set((state.platformSettlements||[]).flatMap(x=>x.orderIds||[]).map(String));
-    const pending=all.filter(o=>!paidIds.has(String(o.id)));
-    const gross=pending.reduce((a,o)=>a+Number(o.total||0),0), comm=pending.reduce((a,o)=>a+Number(o.commission||0),0);
-    return {name,count:pending.length,gross,commission:comm,expected:gross-comm};
+    const pending=platformSettlementStats(name,'0000-01-01','9999-12-31');
+    return {name,count:pending.orders.length,gross:pending.gross,commission:pending.commission,expected:pending.expected};
   });
-  const history=[...(state.platformSettlements||[])].sort((a,b)=>(b.payoutDate||'').localeCompare(a.payoutDate||''));
+  const history=[...(state.platformSettlements||[])].filter(x=>String(x.platform||'').toLowerCase()==='foodpanda').sort((a,b)=>(b.payoutDate||'').localeCompare(a.payoutDate||''));
   return `<div class="stats-grid">
     <div class="stat-card accent"><div class="label">Unsettled platform sales</div><div class="value">${fmtMoney(outstandingByPlatform.reduce((a,x)=>a+x.expected,0))}</div><div class="sub">Expected payout after recorded commission</div></div>
     <div class="stat-card"><div class="label">Recorded payouts</div><div class="value">${fmtMoney(history.reduce((a,x)=>a+Number(x.amountReceived||0),0))}</div><div class="sub">All platform settlement records</div></div>
     <div class="stat-card"><div class="label">Settlement records</div><div class="value">${history.length}</div><div class="sub">Payouts received and logged</div></div>
   </div>
-  <div class="panel" style="margin-bottom:18px;"><div class="panel-head"><div><h3 style="margin:0;">Record platform payment</h3><div class="foot-note">When Foodpanda or another delivery app transfers money, record the payout here. Orders in the selected period are linked so they are not counted twice.</div></div></div>
+  <div class="panel" style="margin-bottom:18px;"><div class="panel-head"><div><h3 style="margin:0;">Record platform payment</h3><div class="foot-note">Record payments received from Foodpanda. Partial payouts reduce the unsettled balance; any unpaid remainder stays open.</div></div></div>
     <div class="panel-body">
       <div class="form-grid">
         <div class="field"><label>Platform</label><select id="settlePlatform">${platformNames.map(n=>`<option value="${esc(n)}" ${draft.platform===n?'selected':''}>${esc(n)}</option>`).join('')}${!platformNames.length?'<option value="Foodpanda">Foodpanda</option>':''}</select></div>
@@ -1035,7 +1100,8 @@ function renderPlatformSettlements(){
         <div class="field"><label>Sales period to</label><input type="date" id="settleTo" value="${esc(draft.to||today)}"></div>
         <div class="field"><label>Payment received date</label><input type="date" id="settlePayoutDate" value="${esc(draft.payoutDate||today)}"></div>
         <div class="field"><label>Actual amount received (Rs.)</label><input type="number" id="settleAmount" min="0" step="0.01" value="${esc(draft.amount)}" placeholder="Enter bank payout"></div>
-        <div class="field"><label>Transaction / Settlement reference</label><input type="text" id="settleReference" value="${esc(draft.reference||'')}" placeholder="Bank reference / payout ID"></div>
+        <div class="field"><label>Money received into</label><select id="settleReceivingAccount"><option value="Bank" ${(draft.receivingAccount||'Bank')==='Bank'?'selected':''}>Bank</option><option value="Cash" ${draft.receivingAccount==='Cash'?'selected':''}>Cash</option></select></div>
+         <div class="field"><label>Transaction / Settlement reference</label><input type="text" id="settleReference" value="${esc(draft.reference||'')}" placeholder="Bank reference / payout ID"></div>
       </div>
       <div class="card" style="margin:12px 0;padding:14px;background:var(--surface-2);">
         <div style="font-weight:800;margin-bottom:8px;">Unsettled orders in selected period</div>
@@ -1046,7 +1112,7 @@ function renderPlatformSettlements(){
           <div><div class="foot-note">Expected payout</div><b>${fmtMoney(stats.expected)}</b></div>
           <div><div class="foot-note">Difference (received − expected)</div><b style="color:${received-stats.expected>=0?'var(--ok)':'var(--warn)'}">${fmtMoney(received-stats.expected)}</b></div>
         </div>
-        <div class="foot-note" style="margin-top:8px;">Expected payout = order totals minus the commission already calculated on those orders. Enter the actual bank amount received; any difference is kept in the record.</div>
+        <div class="foot-note" style="margin-top:8px;">Expected payout is the remaining amount after commission and previous payouts. The received amount is applied oldest order first; any remaining balance stays unsettled.</div>
       </div>
       <div class="field"><label>Notes / adjustments explanation</label><textarea id="settleNotes" rows="2" placeholder="Optional notes, deductions or adjustments">${esc(draft.notes||'')}</textarea></div>
       <div class="btn-row" style="margin-top:12px;"><button class="btn primary" id="savePlatformSettlementBtn" ${stats.orders.length?'':'disabled'}>Save payout record</button></div>
@@ -1054,7 +1120,7 @@ function renderPlatformSettlements(){
     </div>
   </div>
   <div class="panel" style="margin-bottom:18px;"><div class="panel-head"><h3 style="margin:0;">Unsettled balance by platform</h3></div><div class="tbl-wrap"><table><thead><tr><th>Platform</th><th class="num">Orders</th><th class="num">Gross sales</th><th class="num">Commission</th><th class="num">Expected payout pending</th></tr></thead><tbody>${outstandingByPlatform.map(x=>`<tr><td><b>${esc(x.name)}</b></td><td class="num">${x.count}</td><td class="num">${fmtMoney(x.gross)}</td><td class="num">${fmtMoney(x.commission)}</td><td class="num"><b>${fmtMoney(x.expected)}</b></td></tr>`).join('')||'<tr><td colspan="5" class="empty">No delivery platforms or platform orders yet.</td></tr>'}</tbody></table></div></div>
-  <div class="panel"><div class="panel-head"><h3 style="margin:0;">Payout history</h3></div><div class="tbl-wrap"><table><thead><tr><th>Payment date</th><th>Platform</th><th>Sales period</th><th class="num">Gross</th><th class="num">Commission</th><th class="num">Expected</th><th class="num">Received</th><th class="num">Difference</th><th>Reference / Notes</th><th>Action</th></tr></thead><tbody>${history.map(x=>`<tr><td>${fmtDate(x.payoutDate)}</td><td><b>${esc(x.platform)}</b></td><td>${fmtDate(x.from)} – ${fmtDate(x.to)}</td><td class="num">${fmtMoney(x.gross)}</td><td class="num">${fmtMoney(x.commission)}</td><td class="num">${fmtMoney(x.expected)}</td><td class="num"><b>${fmtMoney(x.amountReceived)}</b></td><td class="num">${fmtMoney(Number(x.amountReceived||0)-Number(x.expected||0))}</td><td>${esc(x.reference||'')}${x.notes?`<div class="foot-note">${esc(x.notes)}</div>`:''}</td><td><button class="btn sm danger" data-delete-settlement="${esc(x.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="10" class="empty">No platform payouts recorded yet.</td></tr>'}</tbody></table></div></div>`;
+  <div class="panel"><div class="panel-head"><h3 style="margin:0;">Payout history</h3></div><div class="tbl-wrap"><table><thead><tr><th>Payment date</th><th>Platform</th><th>Sales period</th><th class="num">Gross</th><th class="num">Commission</th><th class="num">Expected</th><th class="num">Received</th><th class="num">Difference</th><th>Received into</th><th>Reference / Notes</th><th>Action</th></tr></thead><tbody>${history.map(x=>`<tr><td>${fmtDate(x.payoutDate)}</td><td><b>${esc(x.platform)}</b></td><td>${fmtDate(x.from)} – ${fmtDate(x.to)}</td><td class="num">${fmtMoney(x.gross)}</td><td class="num">${fmtMoney(x.commission)}</td><td class="num">${fmtMoney(x.expected)}</td><td class="num"><b>${fmtMoney(x.amountReceived)}</b></td><td class="num">${fmtMoney(Number(x.amountReceived||0)-Number(x.expected||0))}</td><td><select data-settlement-account="${esc(x.id)}"><option value="" ${!x.receivingAccount?'selected':''}>Unassigned</option><option value="Cash" ${x.receivingAccount==='Cash'?'selected':''}>Cash</option><option value="Bank" ${x.receivingAccount==='Bank'?'selected':''}>Bank</option></select></td><td>${esc(x.reference||'')}${x.notes?`<div class="foot-note">${esc(x.notes)}</div>`:''}</td><td><button class="btn sm danger" data-delete-settlement="${esc(x.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="11" class="empty">No platform payouts recorded yet.</td></tr>'}</tbody></table></div></div>`;
 }
 function bindPlatformSettlementEvents(app){
   const syncDraft=()=>{
@@ -1065,11 +1131,12 @@ function bindPlatformSettlementEvents(app){
     d.payoutDate=document.getElementById('settlePayoutDate')?.value||d.payoutDate;
     d.amount=document.getElementById('settleAmount')?.value??d.amount;
     d.reference=document.getElementById('settleReference')?.value??d.reference;
+    d.receivingAccount=document.getElementById('settleReceivingAccount')?.value||d.receivingAccount||'Bank';
     d.notes=document.getElementById('settleNotes')?.value??d.notes;
     view.settlementDraft=d;
   };
   ['settlePlatform','settleFrom','settleTo'].forEach(id=>{const el=document.getElementById(id);if(el)el.onchange=()=>{syncDraft();render();};});
-  ['settlePayoutDate','settleAmount','settleReference','settleNotes'].forEach(id=>{const el=document.getElementById(id);if(el)el.oninput=syncDraft;});
+  ['settlePayoutDate','settleAmount','settleReference','settleNotes','settleReceivingAccount'].forEach(id=>{const el=document.getElementById(id);if(el)el.oninput=syncDraft;});
   const save=document.getElementById('savePlatformSettlementBtn');
   if(save)save.onclick=()=>{
     syncDraft(); const d=view.settlementDraft; const stats=platformSettlementStats(d.platform,d.from,d.to);
@@ -1077,9 +1144,18 @@ function bindPlatformSettlementEvents(app){
     const amount=Number(d.amount);
     if(!Number.isFinite(amount)||amount<=0){toast('Enter the actual amount received');return;}
     if(!confirm(`Save ${d.platform} payout of ${fmtMoney(amount)} for ${d.from} to ${d.to}? ${stats.orders.length} orders will be marked as included in this settlement.`))return;
-    mutate(()=>{state.platformSettlements||=[];state.platformSettlements.unshift({id:uid('settle'),platform:d.platform,from:d.from,to:d.to,payoutDate:d.payoutDate||todayISO(),gross:stats.gross,commission:stats.commission,expected:stats.expected,amountReceived:amount,reference:String(d.reference||''),notes:String(d.notes||''),orderIds:stats.orders.map(o=>String(o.id)),createdAt:new Date().toISOString()});view.settlementDraft={platform:d.platform,from:d.from,to:d.to,payoutDate:todayISO(),amount:'',reference:'',notes:''};});
+    const allocations={};let remainingPayment=Math.min(amount,stats.expected);
+    const ordered=[...stats.orders].sort((a,b)=>(a.date||'').localeCompare(b.date||'')||String(a.id).localeCompare(String(b.id)));
+    ordered.forEach(o=>{if(remainingPayment<=0)return;const applied=Math.min(Number(o.remaining)||0,remainingPayment);if(applied>0){allocations[String(o.id)]=applied;remainingPayment-=applied;}});
+    mutate(()=>{state.platformSettlements||=[];state.platformSettlements.unshift({id:uid('settle'),platform:d.platform,from:d.from,to:d.to,payoutDate:d.payoutDate||todayISO(),gross:stats.gross,commission:stats.commission,expected:stats.expected,amountReceived:amount,receivingAccount:d.receivingAccount||'Bank',allocations,orderIds:[],reference:String(d.reference||''),notes:String(d.notes||''),createdAt:new Date().toISOString()});view.settlementDraft={platform:d.platform,from:d.from,to:d.to,payoutDate:todayISO(),amount:'',reference:'',notes:'',receivingAccount:d.receivingAccount||'Bank'};});
     toast('Platform payout recorded');
   };
+  app.querySelectorAll('[data-settlement-account]').forEach(sel=>sel.onchange=()=>{
+    const rec=(state.platformSettlements||[]).find(x=>String(x.id)===String(sel.dataset.settlementAccount));
+    if(!rec)return;
+    mutate(()=>{rec.receivingAccount=sel.value;});
+    toast('Settlement account updated');
+  });
   app.querySelectorAll('[data-delete-settlement]').forEach(btn=>btn.onclick=()=>{
     const id=btn.getAttribute('data-delete-settlement');const rec=(state.platformSettlements||[]).find(x=>x.id===id);if(!rec)return;
     if(!confirm(`Delete this ${rec.platform} payout record? Its orders will become unsettled again.`))return;
@@ -1087,11 +1163,180 @@ function bindPlatformSettlementEvents(app){
   });
 }
 
+
+/* ==================================================================
+   MONEY FLOW — cash and bank are tracked as actual account movements.
+================================================================== */
+function moneyAccountForMethod(method){
+  const m=String(method||'').toLowerCase();
+  if(m==='cash') return 'Cash';
+  if(['card','bank transfer','jazzcash/easypaisa'].includes(m)) return 'Bank';
+  return '';
+}
+function moneyFlowBounds(){
+  const today=currentBusinessDate(), range=view.moneyRange||'today', custom=view.moneyCustom||{};
+  let from=today,to=today;
+  if(range==='month'){const d=new Date(today+'T00:00:00');from=localISODate(new Date(d.getFullYear(),d.getMonth(),1));to=today;}
+  if(range==='custom'){from=custom.from||today;to=custom.to||today;}
+  return {from,to,today,range};
+}
+function moneyFlowEvents(){
+  const events=[];
+  const add=(date,account,direction,amount,label,source='')=>{
+    amount=Number(amount)||0;
+    if(!date||!['Cash','Bank'].includes(account)||amount<=0) return;
+    events.push({date,account,direction,amount,label,source});
+  };
+  (state.orders||[]).forEach(o=>{
+    if(o.status==='Cancelled'||o.ownerName||o.orderType==='PR'||String(o.channel||'').toLowerCase()==='foodpanda') return;
+    const method=String(o.paymentMethod||'Cash');
+    if(['Credit','Foodpanda/Platform','Owner / No Charge'].includes(method)) return;
+    const account=o.moneyAccount||moneyAccountForMethod(method);
+    // The order total is the amount due; cash tender/change is not extra revenue.
+    add(businessDateForRecord(o),account,'in',Number(o.total)||0,'Sale '+(o.orderNumber||''),'sale');
+  });
+  (state.platformSettlements||[]).forEach(r=>add(r.payoutDate,r.receivingAccount||'','in',r.amountReceived,'Foodpanda settlement','settlement'));
+  (state.credits||[]).forEach(c=>(c.payments||[]).forEach(p=>add(p.date,p.receivingAccount||'','in',p.amount,'Customer credit collection','credit')));
+  (state.ownerPayments||[]).forEach(p=>add(p.date,p.receivingAccount||'','in',p.amount,'Owner account payment','owner-payment'));
+  (state.purchases||[]).forEach(p=>{
+    const paid=Number(p.paidAmount);
+    if(paid>0) add(p.paymentDate||p.date,p.paymentAccount||'','out',paid,'Purchase '+(p.invoiceNumber||''),'purchase');
+  });
+  (state.expenses||[]).forEach(e=>{
+    const paid=Number(e.paidAmount??e.amount)||0;
+    const account=e.paymentAccount||moneyAccountForMethod(e.paymentMethod);
+    add(e.paymentDate||e.date,account,'out',paid,'Expense '+(e.category||e.description||''),'expense');
+  });
+  (state.moneyMovements||[]).forEach(m=>{
+    if(m.type==='transfer'){
+      add(m.date,m.account,'out',m.amount,'Transfer to '+m.toAccount,'transfer');
+      add(m.date,m.toAccount,'in',m.amount,'Transfer from '+m.account,'transfer');
+    }else add(m.date,m.account,m.direction, m.amount,m.description||m.type,'manual');
+  });
+  return events.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+}
+function moneyFlowTotals(account,from,to){
+  const settings=state.settings||{};
+  const opening=Number(account==='Cash'?settings.moneyFlowOpeningCash:settings.moneyFlowOpeningBank)||0;
+  const openingDate=settings.moneyFlowOpeningDate||todayISO();
+  const events=moneyFlowEvents().filter(e=>e.account===account&&e.date>=openingDate);
+  const before=events.filter(e=>e.date<from);
+  const period=events.filter(e=>e.date>=from&&e.date<=to);
+  const balanceBefore=opening+before.reduce((sum,e)=>sum+(e.direction==='in'?e.amount:-e.amount),0);
+  const received=period.filter(e=>e.direction==='in').reduce((sum,e)=>sum+e.amount,0);
+  const spent=period.filter(e=>e.direction==='out').reduce((sum,e)=>sum+e.amount,0);
+  const closing=balanceBefore+received-spent;
+  return {opening:balanceBefore,received,spent,closing,events:period};
+}
+function moneyFlowNetSales(from,to){
+  return (state.orders||[]).filter(o=>o.status!=='Cancelled'&&!o.ownerName&&o.orderType!=='PR'&&businessDateForRecord(o)>=from&&businessDateForRecord(o)<=to)
+    .reduce((sum,o)=>sum+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)-Number(o.commission||0)),0);
+}
+function renderMoneyFlow(account){
+  const b=moneyFlowBounds(), cash=moneyFlowTotals('Cash',b.from,b.to), bank=moneyFlowTotals('Bank',b.from,b.to);
+  const combined=cash.closing+bank.closing;
+  const settings=state.settings||{};
+  const events=moneyFlowEvents().filter(e=>e.date>=b.from&&e.date<=b.to).sort((a,z)=>z.date.localeCompare(a.date));
+  const creditDue=(state.credits||[]).reduce((sum,c)=>sum+Number(c.balance||0),0);
+  const foodpandaDue=platformSettlementStats('Foodpanda','0000-01-01','9999-12-31').expected;
+  const supplierDue=(state.purchases||[]).reduce((sum,p)=>sum+Math.max(0,Number(p.total||0)-(p.paidAmount!=null?Number(p.paidAmount||0):(p.paymentStatus==='Paid'?Number(p.total||0):0))),0)
+    +(state.expenses||[]).reduce((sum,e)=>sum+Math.max(0,Number(e.amount||0)-(Number(e.paidAmount??e.amount)||0)),0);
+  const netSales=moneyFlowNetSales(b.from,b.to);
+  const allTimeOrders=(state.orders||[]).filter(o=>o.status!=='Cancelled'&&!o.ownerName&&o.orderType!=='PR');
+  const accumulatedNetProfit=allTimeOrders.reduce((sum,o)=>sum+Number(o.subtotal||0)-Number(o.discountAmount||0)-Number(o.cogs||0)-Number(o.commission||0),0);
+  const allPurchasesPaid=(state.purchases||[]).reduce((sum,p)=>sum+(p.paidAmount!=null?Number(p.paidAmount||0):(p.paymentStatus==='Paid'?Number(p.total||0):0)),0);
+  const allExpensesPaid=(state.expenses||[]).reduce((sum,e)=>sum+(Number(e.paidAmount??e.amount)||0),0);
+  const profitRemainingAfterSpending=accumulatedNetProfit-allPurchasesPaid-allExpensesPaid;
+  const unassigned=(state.purchases||[]).filter(p=>!p.paymentAccount&&((Number(p.paidAmount)>0)||(p.paidAmount==null&&p.paymentStatus==='Paid'))).reduce((sum,p)=>sum+(p.paidAmount!=null?Number(p.paidAmount||0):Number(p.total||0)),0)
+    +(state.platformSettlements||[]).filter(r=>Number(r.amountReceived)>0&&!r.receivingAccount).reduce((sum,r)=>sum+Number(r.amountReceived||0),0)
+    +(state.credits||[]).reduce((sum,c)=>sum+(c.payments||[]).filter(p=>Number(p.amount)>0&&!p.receivingAccount).reduce((x,p)=>x+Number(p.amount||0),0),0)
+    +(state.expenses||[]).filter(e=>Number(e.paidAmount??e.amount)>0&&!(e.paymentAccount||moneyAccountForMethod(e.paymentMethod))).reduce((sum,e)=>sum+(Number(e.paidAmount??e.amount)||0),0)
+    +(state.orders||[]).filter(o=>o.status!=='Cancelled'&&!o.ownerName&&!['Credit','Foodpanda/Platform','Owner / No Charge'].includes(String(o.paymentMethod||'Cash'))&&!(o.moneyAccount||moneyAccountForMethod(o.paymentMethod))).reduce((sum,o)=>sum+Number(o.total||0),0)
+    +(state.ownerPayments||[]).reduce((sum,p)=>sum+Number(p.amount||0),0);
+  return `
+  <div class="panel" style="margin-bottom:16px;">
+    <div class="panel-head"><div><h3>Daily / Monthly Money Flow</h3><div class="foot-note">Actual receipts and payments, separate from profit.</div></div>
+      <div class="tabs" style="margin:0;">${[['today','Daily'],['month','Monthly'],['custom','Custom Range']].map(([k,l])=>`<button class="tab ${b.range===k?'active':''}" data-money-range="${k}">${l}</button>`).join('')}</div>
+    </div>
+    ${b.range==='custom'?`<div class="panel-body"><div class="field-row" style="max-width:440px;margin:0;"><div class="field"><label>From</label><input type="date" id="moneyFrom" value="${esc(b.from)}"></div><div class="field"><label>To</label><input type="date" id="moneyTo" value="${esc(b.to)}"></div></div></div>`:''}
+  </div>
+  <div class="grid g2">
+    <div class="stat-card accent"><div class="label">Cash · Closing balance</div><div class="value">${fmtMoney(cash.closing)}</div><div class="sub">Money received: ${fmtMoney(cash.received)} · Money spent: ${fmtMoney(cash.spent)} · Opening cash: ${fmtMoney(cash.opening)}</div></div>
+    <div class="stat-card accent"><div class="label">Bank · Closing balance</div><div class="value">${fmtMoney(bank.closing)}</div><div class="sub">Money received: ${fmtMoney(bank.received)} · Money spent: ${fmtMoney(bank.spent)} · Opening bank: ${fmtMoney(bank.opening)}</div></div>
+  </div>
+  <div class="grid g3" style="margin-top:14px;">
+    <div class="stat-card ok"><div class="label">Combined Available Money</div><div class="value">${fmtMoney(combined)}</div><div class="sub">Cash + Bank closing balances</div></div>
+    <div class="stat-card"><div class="label">Net Sales After Discount &amp; Commission</div><div class="value small">${fmtMoney(netSales)}</div><div class="sub">For selected period</div></div>
+    <div class="stat-card ${profitRemainingAfterSpending<0?'bad':'ok'}"><div class="label">Profit Remaining After Spending</div><div class="value small">${fmtMoney(profitRemainingAfterSpending)}</div><div class="sub">All-time net profit − purchases paid − other expenses paid; separate from cash balance</div></div>
+  </div>
+  <div class="grid g4" style="margin-top:14px;">
+    <div class="card"><div class="faint">Customer credit outstanding</div><b>${fmtMoney(creditDue)}</b></div>
+    <div class="card"><div class="faint">Foodpanda outstanding</div><b>${fmtMoney(foodpandaDue)}</b></div>
+    <div class="card"><div class="faint">Supplier bills unpaid / unallocated</div><b>${fmtMoney(supplierDue)}</b></div>
+    <div class="card"><div class="faint">Historical payments without account</div><b>${fmtMoney(unassigned)}</b><div class="foot-note">Not deducted from Cash or Bank until allocated.</div></div>
+  </div>
+  <div class="panel" style="margin-top:16px;">
+    <div class="panel-head"><h3>Cash &amp; Bank opening balances</h3><span class="foot-note">Opening balances are the real amount you had on the chosen start date.</span></div>
+    <div class="panel-body">
+      <div class="field-row" style="align-items:end;">
+        <div class="field"><label>Opening date</label><input type="date" id="moneyOpeningDate" value="${esc(settings.moneyFlowOpeningDate||todayISO())}"></div>
+        <div class="field"><label>Opening cash</label><input type="number" min="0" step="0.01" id="moneyOpeningCash" value="${Number(settings.moneyFlowOpeningCash)||0}"></div>
+        <div class="field"><label>Opening bank</label><input type="number" min="0" step="0.01" id="moneyOpeningBank" value="${Number(settings.moneyFlowOpeningBank)||0}"></div>
+        <div class="field" style="flex:0 0 auto;"><button class="btn primary" id="saveMoneyOpening">Save opening balances</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="panel" style="margin-top:16px;">
+    <div class="panel-head"><h3>Record money movement</h3><span class="foot-note">Transfers move money between accounts; they are not sales or expenses.</span></div>
+    <div class="panel-body">
+      <div class="field-row">
+        <div class="field"><label>Date</label><input type="date" id="moneyMoveDate" value="${todayISO()}"></div>
+        <div class="field"><label>Type</label><select id="moneyMoveType"><option value="withdrawal">Owner withdrawal / money out</option><option value="investment">Owner investment / money in</option><option value="transfer">Cash ↔ Bank transfer</option><option value="receipt">Other money received</option><option value="payment">Other money spent</option></select></div>
+        <div class="field"><label>Amount</label><input type="number" min="0.01" step="0.01" id="moneyMoveAmount" placeholder="0.00"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>From / receiving account</label><select id="moneyMoveAccount"><option>Cash</option><option>Bank</option></select></div>
+        <div class="field"><label>Transfer to (only for transfer)</label><select id="moneyMoveTo"><option>Bank</option><option>Cash</option></select></div>
+        <div class="field"><label>Details</label><input type="text" id="moneyMoveDescription" placeholder="Optional note / reference"></div>
+      </div>
+      <button class="btn primary" id="saveMoneyMovement">Save movement</button>
+    </div>
+  </div>
+  <div class="panel" style="margin-top:16px;">
+    <div class="panel-head"><h3>Cash &amp; Bank movements · ${fmtDate(b.from)} – ${fmtDate(b.to)}</h3></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Direction</th><th class="num">Amount</th></tr></thead><tbody>
+    ${events.length?events.map(e=>`<tr><td>${fmtDate(e.date)}</td><td><span class="badge">${esc(e.account)}</span></td><td>${esc(e.label)}</td><td>${e.direction==='in'?'<span class="badge ok2">Received</span>':'<span class="badge out">Spent</span>'}</td><td class="num">${e.direction==='in'?'+':'−'}${fmtMoney(e.amount)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">No money movements for this period.</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+}
+function bindMoneyFlowEvents(app){
+  app.querySelectorAll('[data-money-range]').forEach(el=>el.onclick=()=>{view.moneyRange=el.dataset.moneyRange;if(view.moneyRange==='custom'&&(!view.moneyCustom?.from||!view.moneyCustom?.to)){const d=currentBusinessDate();view.moneyCustom={from:d,to:d};}render();});
+  const from=document.getElementById('moneyFrom'),to=document.getElementById('moneyTo');
+  if(from)from.onchange=()=>{view.moneyCustom.from=from.value;if(view.moneyCustom.to<from.value)view.moneyCustom.to=from.value;render();};
+  if(to)to.onchange=()=>{view.moneyCustom.to=to.value;if(view.moneyCustom.from>to.value)view.moneyCustom.from=to.value;render();};
+  const saveOpening=document.getElementById('saveMoneyOpening');
+  if(saveOpening)saveOpening.onclick=()=>{
+    const date=document.getElementById('moneyOpeningDate').value||todayISO(),cash=Number(document.getElementById('moneyOpeningCash').value),bank=Number(document.getElementById('moneyOpeningBank').value);
+    if(cash<0||bank<0||!Number.isFinite(cash)||!Number.isFinite(bank)){toast('Enter valid non-negative opening balances.');return;}
+    mutate(()=>{state.settings.moneyFlowOpeningDate=date;state.settings.moneyFlowOpeningCash=cash;state.settings.moneyFlowOpeningBank=bank;});
+    toast('Opening balances saved');
+  };
+  const saveMove=document.getElementById('saveMoneyMovement');
+  if(saveMove)saveMove.onclick=()=>{
+    const date=document.getElementById('moneyMoveDate').value||todayISO(),type=document.getElementById('moneyMoveType').value,amount=Number(document.getElementById('moneyMoveAmount').value),account=document.getElementById('moneyMoveAccount').value,toAccount=document.getElementById('moneyMoveTo').value,description=document.getElementById('moneyMoveDescription').value.trim();
+    if(!Number.isFinite(amount)||amount<=0){toast('Enter a valid amount.');return;}
+    if(type==='transfer'&&account===toAccount){toast('Choose two different accounts for a transfer.');return;}
+    const movement={id:uid('money'),date,amount,account,toAccount,description,type,direction:type==='investment'||type==='receipt'?'in':'out'};
+    mutate(()=>{state.moneyMovements||=[];state.moneyMovements.unshift(movement);});
+    toast('Money movement saved');
+  };
+}
+
 /* ==================================================================
    DASHBOARD
 ================================================================== */
 function renderDashboard(){
-  const today = todayISO();
+  const today = currentBusinessDate();
   const range = view.dashboardRange || "today";
   const custom = view.dashboardCustom || {from:null,to:null};
   let rangeFrom=today, rangeTo=today;
@@ -1104,9 +1349,9 @@ function renderDashboard(){
     rangeTo=custom.to||today;
   }
   const inDashboardRange = dateStr => dateStr>=rangeFrom && dateStr<=rangeTo;
-  const periodLabel = range==="today" ? "Today" : range==="month" ? "This Month" : `Custom: ${fmtDate(rangeFrom)} – ${fmtDate(rangeTo)}`;
+  const periodLabel = range==="today" ? `Business Day · ${fmtDate(today)}` : range==="month" ? "This Month" : `Custom: ${fmtDate(rangeFrom)} – ${fmtDate(rangeTo)}`;
 
-  const dashboardOrders = state.orders.filter(o=>inDashboardRange(o.date) && o.status!=="Cancelled" && !o.ownerName);
+  const dashboardOrders = state.orders.filter(o=>inDashboardRange(businessDateForRecord(o)) && o.status!=="Cancelled" && !o.ownerName);
   // Dashboard sales exclude delivery charges; delivery is tracked separately below.
   const totalDeliveryCharges = dashboardOrders.reduce((s,o)=>s+Number(o.deliveryCharge||0),0);
   const totalSales = dashboardOrders.reduce((s,o)=>s+Number(o.total||0)-Number(o.deliveryCharge||0),0);
@@ -1114,14 +1359,15 @@ function renderDashboard(){
   const avgOrder = ordersCount? totalSales/ordersCount : 0;
   const totalDiscounts = dashboardOrders.reduce((s,o)=>s+Number(o.discountAmount||0),0);
   const totalCommission = dashboardOrders.reduce((s,o)=>s+Number(o.commission||0),0);
+  const netSalesAfterCommission = dashboardOrders.reduce((s,o)=>s+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)-Number(o.commission||0)),0);
   const totalCOGS = dashboardOrders.reduce((s,o)=>s+Number(o.cogs||0),0);
   const periodExpenses = state.expenses.filter(e=>inDashboardRange(e.date)).reduce((s,e)=>s+Number(e.amount||0),0);
   const grossProfit = totalSales - totalCOGS;
-  const netProfit = grossProfit - totalCommission - periodExpenses;
+  const netProfit = grossProfit - totalCommission;
   const pendingOrders = state.orders.filter(o=>o.status==='Accepted');
   const lowStock = state.ingredients.filter(i=>stockStatus(i)==="low");
   const outStock = state.ingredients.filter(i=>stockStatus(i)==="out");
-  const periodPurchase = state.purchases.filter(p=>inDashboardRange(p.date)).reduce((s,p)=>s+Number(p.total||0),0);
+  const periodPurchase = state.purchases.filter(p=>inDashboardRange(p.date)).reduce((s,p)=>s+Number(p.total||0),0)+periodExpenses;
 
   const byChannel = {}; getChannels().forEach(c=>byChannel[c]={sales:0,count:0});
   dashboardOrders.forEach(o=>{ if(!byChannel[o.channel]) byChannel[o.channel]={sales:0,count:0}; byChannel[o.channel].sales+=Number(o.total||0)-Number(o.deliveryCharge||0); byChannel[o.channel].count++; });
@@ -1130,13 +1376,15 @@ function renderDashboard(){
   const itemSales = {};
   dashboardOrders.forEach(o=>o.items.forEach(it=>{ itemSales[it.name]=(itemSales[it.name]||0)+Number(it.qty||0); }));
   const bestSelling = Object.entries(itemSales).sort((a,b)=>b[1]-a[1]).slice(0,6);
+  const dailySales={};
+  dashboardOrders.forEach(o=>{const day=businessDateForRecord(o);dailySales[day]=(dailySales[day]||0)+Number(o.total||0)-Number(o.deliveryCharge||0);});
 
   return `
   <div class="panel" style="margin-bottom:16px;">
     <div class="panel-head">
-      <div><h3>Dashboard Period</h3><div class="foot-note">Choose what period the sales, costs, profit, purchases and best sellers below should show.</div></div>
+      <div><h3>Dashboard Period</h3><div class="foot-note">Sales are grouped by your configured restaurant business day.</div></div>
       <div class="tabs" style="margin:0;">
-        ${[["today","Today"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-dashboard-range="${k}">${l}</button>`).join("")}
+        ${[["today","Business Day"],["month","This Month"],["custom","Date Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-dashboard-range="${k}">${l}</button>`).join("")}
       </div>
     </div>
     ${range==="custom"?`<div class="panel-body" style="padding-top:0;"><div class="field-row" style="max-width:440px;margin:0;">
@@ -1146,21 +1394,23 @@ function renderDashboard(){
   </div>
 
   <div class="grid g4">
-    <div class="stat-card accent"><div class="label">Sales · ${periodLabel}</div><div class="value">${fmtMoney(totalSales)}</div><div class="sub">${ordersCount} order${ordersCount===1?'':'s'}</div></div>
+    <div class="stat-card accent"><div class="label">Sales · ${periodLabel}</div><div class="value">${fmtMoney(totalSales)}</div><div class="sub">Excludes separately tracked delivery charges</div></div>
+    <div class="stat-card"><div class="label">Total Orders · ${periodLabel}</div><div class="value">${ordersCount}</div><div class="sub">Accepted customer orders in this operational day / period</div></div>
     <div class="stat-card"><div class="label">Average Order Value</div><div class="value">${fmtMoney(avgOrder)}</div><div class="sub">${periodLabel.toLowerCase()}</div></div>
     <div class="stat-card"><div class="label">Discounts Given</div><div class="value small">${fmtMoney(totalDiscounts)}</div><div class="sub">off gross sales</div></div>
     <div class="stat-card"><div class="label">Platform Commission</div><div class="value small">${fmtMoney(totalCommission)}</div><div class="sub">delivery apps</div></div>
+    <div class="stat-card accent"><div class="label">Net Sales After Discount &amp; Commission</div><div class="value small">${fmtMoney(netSalesAfterCommission)}</div><div class="sub">Sales less discounts and platform fees</div></div>
     <div class="stat-card warn"><div class="label">Delivery Charges</div><div class="value small">${fmtMoney(totalDeliveryCharges)}</div><div class="sub">separate · excluded from sales</div></div>
 
     <div class="stat-card"><div class="label">COGS · ${periodLabel}</div><div class="value small">${fmtMoney(totalCOGS)}</div><div class="sub">ingredients consumed</div></div>
-    <div class="stat-card"><div class="label">Operating Expenses</div><div class="value small">${fmtMoney(periodExpenses)}</div><div class="sub">${periodLabel.toLowerCase()}</div></div>
+    <div class="stat-card"><div class="label">Expenses Recorded</div><div class="value small">${fmtMoney(periodExpenses)}</div><div class="sub">${periodLabel.toLowerCase()}</div></div>
     <div class="stat-card ok"><div class="label">Gross Profit</div><div class="value small">${fmtMoney(grossProfit)}</div><div class="sub">sales − COGS</div></div>
-    <div class="stat-card ${netProfit<0?'bad':'ok'}"><div class="label">Net Profit</div><div class="value small">${fmtMoney(netProfit)}</div><div class="sub">after commission & expenses</div></div>
+    <div class="stat-card ${netProfit<0?'bad':'ok'}"><div class="label">Net Profit</div><div class="value small">${fmtMoney(netProfit)}</div><div class="sub">after commission; expenses tracked in Purchases</div></div>
 
     <div class="stat-card ${pendingOrders.length?'warn':''}"><div class="label">Accepted Orders</div><div class="value small">${pendingOrders.length}</div><div class="sub">saved and accepted by the kitchen</div></div>
     <div class="stat-card ${lowStock.length?'warn':''}"><div class="label">Low Stock Items</div><div class="value small">${lowStock.length}</div><div class="sub">below minimum</div></div>
     <div class="stat-card ${outStock.length?'bad':''}"><div class="label">Out of Stock</div><div class="value small">${outStock.length}</div><div class="sub">reorder now</div></div>
-    <div class="stat-card"><div class="label">Purchases · ${periodLabel}</div><div class="value small">${fmtMoney(periodPurchase)}</div><div class="sub">stock-in value</div></div>
+    <div class="stat-card"><div class="label">Purchases + Expenses · ${periodLabel}</div><div class="value small">${fmtMoney(periodPurchase)}</div><div class="sub">stock purchases plus recorded expenses</div></div>
   </div>
 
   <div class="grid g3" style="margin-top:16px;">
@@ -1195,6 +1445,13 @@ function renderDashboard(){
         ${bestSelling.length? `<table><tbody>${bestSelling.map(([n,q])=>`<tr><td>${esc(n)}</td><td class="num">${q}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No items sold in this period.</div>`}
       </div>
     </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px;">
+    <div class="panel-head"><h3>Sales By Business Day</h3><span class="foot-note">Each row follows your configured opening time.</span></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Business Date</th><th class="num">Orders</th><th class="num">Sales</th></tr></thead><tbody>
+    ${Object.keys(dailySales).sort((a,b)=>b.localeCompare(a)).map(day=>`<tr><td>${fmtDate(day)}</td><td class="num">${dashboardOrders.filter(o=>businessDateForRecord(o)===day).length}</td><td class="num"><b>${fmtMoney(dailySales[day])}</b></td></tr>`).join('')||'<tr><td colspan="3" class="empty">No sales in this period.</td></tr>'}
+    </tbody></table></div>
   </div>
 
   <div class="grid g2" style="margin-top:16px;">
@@ -1302,7 +1559,7 @@ function recordOwnerPayment(){
   const totalCost=ownerOrderAmountFor(ownerName);
   const balance=Math.max(0,totalCost-ownerPaymentsTotal(ownerName));
   if(amount>balance+0.001){toast('Payment cannot exceed outstanding balance of '+fmtMoney(balance));return;}
-  mutate(()=>{state.ownerPayments ||= [];state.ownerPayments.unshift({id:uid('opay'),ownerName,amount,date:todayISO(),time:nowTimeStr(),note});});
+  mutate(()=>{state.ownerPayments ||= [];state.ownerPayments.unshift({id:uid('opay'),ownerName,amount,date:todayISO(),time:nowTimeStr(),note,receivingAccount:document.getElementById('ownerPaymentAccount')?.value||'Cash'});});
   toast('Payment recorded for '+ownerName);
 }
 function renderOwnerOrders(){
@@ -1328,7 +1585,8 @@ function renderOwnerOrders(){
       <div class="grid g3" style="align-items:end;">
         <div class="field"><label>Owner</label><select id="ownerPaymentOwner">${OWNER_NAMES.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select></div>
         <div class="field"><label>Amount Received (Rs.)</label><input id="ownerPaymentAmount" type="number" min="0.01" step="0.01" placeholder="e.g. 1000"></div>
-        <div class="field"><label>Note (optional)</label><input id="ownerPaymentNote" placeholder="Cash / bank transfer / details"></div>
+        <div class="field"><label>Received into</label><select id="ownerPaymentAccount"><option>Cash</option><option>Bank</option></select></div>
+        <div class="field"><label>Note (optional)</label><input id="ownerPaymentNote" placeholder="Details"></div>
       </div>
       <button class="btn primary" id="recordOwnerPaymentBtn">＋ Record Payment</button>
       <div class="foot-note">Payments reduce only the selected owner's outstanding balance. You can record multiple partial payments for both owners.</div>
@@ -1354,7 +1612,7 @@ function orderDetailHTML(order){
   const isOwnerOrder=!!String(order.ownerName||"").trim();
   const isPROrder=order.orderType==='PR';
   return `
-  ${isPROrder?`<div class="card" style="margin-bottom:14px;border-color:rgba(216,255,79,.3);"><div style="font-weight:800;color:var(--accent);">PR PACKAGE — SPLIT BETWEEN BOTH OWNERS</div><div class="dim" style="font-size:12px;">PR order value: ${fmtMoney(order.prTotalValue||0)} · Mustafa share: ${fmtMoney(order.prShare||0)} · Ayaan share: ${fmtMoney(order.prShare||0)} · Customer charge: ${fmtMoney(0)}</div></div>`:isOwnerOrder?`<div class="card" style="margin-bottom:14px;border-color:rgba(216,255,79,.3);"><div style="font-weight:800;color:var(--accent);">OWNER ORDER — ${esc(order.ownerName)}</div><div class="dim" style="font-size:12px;">Customer charge: ${fmtMoney(0)} · Actual food cost: ${fmtMoney(order.ownerCost||order.cogs||0)}</div></div>`:''}
+  ${isPROrder?`<div class="card" style="margin-bottom:14px;border-color:rgba(216,255,79,.3);"><div style="font-weight:800;color:var(--accent);">PR PACKAGE — SPLIT BETWEEN BOTH OWNERS</div><div class="dim" style="font-size:12px;">Total food cost: ${fmtMoney(order.prTotalValue||order.cogs||0)} · Mustafa share: ${fmtMoney(order.prShare||0)} · Ayaan share: ${fmtMoney(order.prShare||0)} · Customer charge: ${fmtMoney(0)}</div></div>`:isOwnerOrder?`<div class="card" style="margin-bottom:14px;border-color:rgba(216,255,79,.3);"><div style="font-weight:800;color:var(--accent);">OWNER ORDER — ${esc(order.ownerName)}</div><div class="dim" style="font-size:12px;">Customer charge: ${fmtMoney(0)} · Actual food cost: ${fmtMoney(order.ownerCost||order.cogs||0)}</div></div>`:''}
   <div class="field-row">
     <div class="field"><label>Order Status</label><div style="padding-top:8px;">${statusBadge(order.status||"Accepted")}</div></div>
     <div class="field"><label>Order #</label><div class="mono" style="padding-top:8px;">${order.orderNumber}</div></div>
@@ -1365,7 +1623,7 @@ function orderDetailHTML(order){
     <div class="card"><div class="faint" style="font-size:11px;">Placed</div><div>${fmtDate(order.date)}</div><div class="dim" style="font-size:12px;">${order.time}</div></div>
   </div>
   <table style="margin-bottom:10px;"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
-  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+x.name).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
+  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
   <div class="tot-row"><span>Subtotal</span><span class="num">${fmtMoney(order.subtotal)}</span></div>
   <div class="tot-row"><span>Discount</span><span class="num">− ${fmtMoney(order.discountAmount)}</span></div>
   <div class="tot-row"><span>Tax</span><span class="num">+ ${fmtMoney(order.taxAmount)}</span></div>
@@ -2376,12 +2634,15 @@ function renderPurchases(){
     })
     .sort((a,b)=>b.date.localeCompare(a.date));
   const today = todayISO();
-  const todayTotal = state.purchases.filter(p=>p.date===today).reduce((s,p)=>s+p.total,0);
+  const todayTotal = state.purchases.filter(p=>p.date===today).reduce((s,p)=>s+p.total,0)+state.expenses.filter(e=>e.date===today).reduce((s,e)=>s+Number(e.amount||0),0);
+  const allPurchasePlusExpenses=state.purchases.reduce((s,p)=>s+Number(p.total||0),0)+state.expenses.reduce((s,e)=>s+Number(e.amount||0),0);
+  const expenseRows=state.expenses.filter(e=>{if(!search)return true;return [e.date,e.category,e.description,e.supplier,e.receiptRef,e.notes].some(v=>String(v||'').toLowerCase().includes(search));}).map(e=>({isExpense:true,id:e.id,date:e.date,invoiceNumber:e.receiptRef||'Expense',supplierId:'',category:e.category,description:e.description,supplier:e.supplier||'',total:Number(e.amount)||0,paymentStatus:e.paymentMethod||'Expense'}));
+  const combinedList=[...list,...expenseRows].sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
   return `
   <div class="grid g3" style="margin-bottom:16px;">
-    <div class="stat-card accent"><div class="label">Today's Purchases</div><div class="value small">${fmtMoney(todayTotal)}</div></div>
-    <div class="stat-card"><div class="label">Total Purchase Entries</div><div class="value small">${state.purchases.length}</div></div>
-    <div class="stat-card"><div class="label">All-Time Purchase Value</div><div class="value small">${fmtMoney(state.purchases.reduce((s,p)=>s+p.total,0))}</div></div>
+    <div class="stat-card accent"><div class="label">Today's Purchases + Expenses</div><div class="value small">${fmtMoney(todayTotal)}</div></div>
+    <div class="stat-card"><div class="label">Purchase + Expense Entries</div><div class="value small">${state.purchases.length+state.expenses.length}</div></div>
+    <div class="stat-card"><div class="label">All-Time Purchases + Expenses</div><div class="value small">${fmtMoney(allPurchasePlusExpenses)}</div></div>
   </div>
   <div class="panel">
     <div class="panel-head"><h3>Purchase Entries</h3>
@@ -2389,18 +2650,19 @@ function renderPurchases(){
     </div>
     <div style="padding:0 16px 14px;">
       <input type="search" id="purchaseSearch" value="${esc(view.purchaseSearch||"")}" placeholder="Search purchases by item, supplier, invoice, date..." style="width:100%;box-sizing:border-box;">
-      <div class="foot-note" style="margin-top:6px;">Showing ${list.length} of ${state.purchases.length} purchase entries.</div>
+      <div class="foot-note" style="margin-top:6px;">Showing ${combinedList.length} purchase and expense entries.</div>
     </div>
     <div class="tbl-wrap"><table>
       <thead><tr><th>Date</th><th>Invoice</th><th>Supplier</th><th>Item</th><th class="num">Qty</th><th class="num">Unit Price</th><th class="num">Total</th><th>Payment</th><th>Expiry</th><th>Action</th></tr></thead>
       <tbody>
-      ${list.length? list.map(p=>{
+      ${combinedList.length? combinedList.map(p=>{
+        if(p.isExpense)return `<tr><td>${fmtDate(p.date)}</td><td class="mono">${esc(p.invoiceNumber||'Expense')}</td><td>${esc(p.supplier||'—')}</td><td><b>Expense</b><div class="foot-note">${esc(p.category||'')}</div>${esc(p.description||'')}</td><td class="num">—</td><td class="num">—</td><td class="num">${fmtMoney(p.total)}</td><td>${esc(p.paymentStatus||'')}</td><td>—</td><td><span class="badge">Expense</span></td></tr>`;
         const ing = getIngredient(p.ingredientId);
         return `<tr><td>${fmtDate(p.date)}</td><td class="mono">${esc(p.invoiceNumber||'—')}</td><td>${esc(supplierName(p.supplierId))}</td>
           <td>${ing?esc(ing.name):'—'}</td><td class="num">${fmtNum(p.qty,2)} ${p.unit}</td><td class="num">${fmtMoney(p.pricePerUnit)}</td>
-          <td class="num">${fmtMoney(p.total)}</td><td>${p.paymentStatus}</td><td>${p.expiryDate?fmtDate(p.expiryDate):'—'}</td>
+          <td class="num">${fmtMoney(p.total)}</td><td>${esc(p.paymentStatus||'')}<div class="foot-note">${fmtMoney(p.paidAmount!=null?p.paidAmount:(p.paymentStatus==='Paid'?p.total:0))} paid · ${esc(p.paymentAccount||'Account unassigned')}</div></td><td>${p.expiryDate?fmtDate(p.expiryDate):'—'}</td>
           <td><button class="btn sm ghost" data-edit-purchase="${esc(p.id)}" title="Edit purchase">Edit</button><button class="btn sm danger" data-delete-purchase="${esc(p.id)}" title="Delete purchase and reverse stock">Delete</button></td></tr>`;
-      }).join("") : `<tr><td colspan="10" class="empty">No purchases recorded yet.</td></tr>`}
+      }).join("") : `<tr><td colspan="10" class="empty">No purchases or expenses recorded yet.</td></tr>`}
       </tbody></table></div>
   </div>`;
 }
@@ -2435,8 +2697,12 @@ function purchaseFormHTML(){
     <div class="field"><label>Expiry Date (optional)</label><input type="date" id="pfExpiry"></div>
     <div class="field"><label>Payment Status</label><select id="pfPayStatus"><option>Paid</option><option>Unpaid</option><option>Partial</option></select></div>
   </div>
+  <div class="field-row">
+    <div class="field"><label>Amount actually paid</label><input type="number" id="pfPaidAmount" min="0" step="0.01" value=""></div>
+    <div class="field"><label>Paid from</label><select id="pfPaymentAccount"><option value="">Unassigned / not paid</option><option>Cash</option><option>Bank</option></select></div>
+  </div>
   <div class="field"><label>Notes</label><input type="text" id="pfNotes"></div>
-  <div class="foot-note">Inventory increases automatically, and average cost is recalculated using the weighted-average method as soon as this purchase is saved.</div>
+  <div class="foot-note">Inventory increases automatically. Only the amount actually paid from Cash or Bank reduces that account. Unpaid balances remain supplier payable.</div>
   `;
 }
 
@@ -2581,7 +2847,7 @@ function renderExpenses(){
       <tbody>
       ${list.length? list.map(e=>`<tr>
         <td>${fmtDate(e.date)}</td><td>${esc(e.category)}</td><td class="dim">${esc(e.description||'')}</td>
-        <td class="num">${fmtMoney(e.amount)}</td><td>${e.paymentMethod}</td><td>${esc(e.supplier||'—')}</td><td>${e.recurring?'Yes':'—'}</td>
+        <td class="num">${fmtMoney(e.amount)}</td><td>${esc(e.paymentMethod||'')}<div class="foot-note">${fmtMoney(e.paidAmount??e.amount)} paid · ${esc(e.paymentAccount||moneyAccountForMethod(e.paymentMethod)||'Account unassigned')}</div></td><td>${esc(e.supplier||'—')}</td><td>${e.recurring?'Yes':'—'}</td>
         <td><button class="btn sm danger" data-delete-expense="${e.id}">Delete</button></td>
       </tr>`).join("") : `<tr><td colspan="8" class="empty">No expenses recorded yet.</td></tr>`}
       </tbody></table></div>
@@ -2598,6 +2864,7 @@ function expenseFormHTML(){
     <div class="field"><label>Amount</label><input type="number" id="efAmount" min="0" value="0"></div>
     <div class="field"><label>Payment Method</label><select id="efPayment">${PAYMENT_METHODS.map(p=>`<option>${p}</option>`).join("")}</select></div>
   </div>
+  <div class="field-row"><div class="field"><label>Paid from</label><select id="efPaymentAccount"><option>Cash</option><option>Bank</option></select></div><div class="field"><label>Amount actually paid</label><input type="number" id="efPaidAmount" min="0" step="0.01" value=""></div></div>
   <div class="field-row">
     <div class="field"><label>Supplier / Vendor</label><input type="text" id="efSupplier"></div>
     <div class="field"><label>Receipt / Reference #</label><input type="text" id="efRef"></div>
@@ -2656,8 +2923,8 @@ function renderPL(){
   const cogs = orders.reduce((s,o)=>s+(o.cogs||0),0);
   const grossProfit = netSales-cogs;
   const commission = orders.reduce((s,o)=>s+o.commission,0);
-  const opex = expenses.reduce((s,e)=>s+Number(e.amount),0);
-  const netProfit = grossProfit-commission-opex;
+  const opex = 0;
+  const netProfit = grossProfit-commission;
   const grossMargin = netSales? grossProfit/netSales*100:0;
   const netMargin = netSales? netProfit/netSales*100:0;
 
@@ -2681,7 +2948,6 @@ function renderPL(){
           <tr><td class="dim">− Food Cost (COGS)</td><td class="num dim">− ${fmtMoney(cogs)}</td></tr>
           <tr style="border-top:1px solid var(--border-soft);"><td><b>Gross Profit</b></td><td class="num"><b>${fmtMoney(grossProfit)}</b></td></tr>
           <tr><td class="dim">− Platform Commissions</td><td class="num dim">− ${fmtMoney(commission)}</td></tr>
-          <tr><td class="dim">− Operating Expenses</td><td class="num dim">− ${fmtMoney(opex)}</td></tr>
           <tr style="border-top:1px solid var(--border);"><td style="font-family:var(--serif);font-size:16px;">Net Profit</td><td class="num" style="font-family:var(--serif);font-size:16px;color:${netProfit<0?'var(--bad)':'var(--ok)'}">${fmtMoney(netProfit)}</td></tr>
         </tbody>
       </table>
@@ -2691,7 +2957,7 @@ function renderPL(){
       </div>
     </div>
   </div>
-  <div class="foot-note" style="margin-top:10px;">Purchases increase inventory value and are not expensed directly — only ingredients actually consumed through confirmed orders are counted as COGS here, matching standard restaurant accounting.</div>
+  <div class="foot-note" style="margin-top:10px;">Expenses are included in the Purchases overview for cash-out tracking, but are not deducted again in this profit calculation.</div>
   `;
 }
 
@@ -2729,8 +2995,9 @@ function renderReports(){
       <div><h3>Sales Report Period</h3><div class="foot-note">Choose the period for the analytics and the printable sales report.</div></div>
       <div class="btn-row">
         ${[["today","Today"],["week","This Week"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-rep-range="${k}">${l}</button>`).join("")}
+        <button class="btn ghost" id="exportSalesSummaryCSVBtn">↓ Export CSV</button>
         <button class="btn ghost" id="previewSalesReportBtn">👁 Preview Report</button>
-        <button class="btn primary" id="printSalesReportBtn">🖨 Print Report</button>
+        <button class="btn primary" id="printSalesReportBtn">🖨 Print Summary</button>
       </div>
     </div>
     ${range==="custom"?`<div class="panel-body" style="padding-top:0;"><div class="field-row" style="max-width:440px;margin:0;">
@@ -2799,6 +3066,11 @@ function renderSettings(){
       <div class="field"><label>Cashier Name</label><input type="text" id="stCashier" value="${esc(s.cashierName||'')}"></div>
     </div></div>
 
+    <div class="panel"><div class="panel-head"><h3>Restaurant Business Hours</h3></div><div class="panel-body">
+      <div class="field-row"><div class="field"><label>Business day starts</label><input type="time" id="stBusinessStart" value="${esc(s.businessDayStart||'17:00')}"></div>
+      <div class="field"><label>Business day ends</label><input type="time" id="stBusinessEnd" value="${esc(s.businessDayEnd||'06:00')}"></div></div>
+      <div class="foot-note">Example: 5:00 PM to 6:00 AM. Orders after midnight count with the previous evening's business day.</div>
+    </div></div>
     <div class="panel"><div class="panel-head"><h3>Printing & Receipt</h3><button class="btn primary sm" id="previewReceiptSettingsBtn">👁 Preview Slip</button><button class="btn ghost sm" id="testPrintReceiptSettingsBtn">🖨 Test Print</button></div><div class="panel-body">
       <div class="field"><label>Thermal Printer Width</label><select id="stPrinterWidth">${['57.5mm','58mm','72mm','76mm','80mm','100mm','110mm','112mm'].map(w=>`<option value="${w}" ${s.printerWidth===w?'selected':''}>${w}</option>`).join('')}</select></div>
       <label class="checkbox-row" style="margin:10px 0 12px;"><input type="checkbox" id="stAutoPrintReceipt" ${s.autoPrintReceipt!==false?'checked':''}> <span><b>Automatically print customer slip + kitchen KOT after Punch Order</b><div class="foot-note" style="margin-top:3px;">After Punch Order, the customer slip and kitchen KOT print separately to the Windows default printer. For silent printing, launch Chrome/Edge with kiosk printing enabled.</div></span></label>
@@ -2972,9 +3244,9 @@ function kotHTML(order){
   <table><tr><td>Order #</td><td class="right bold">${order.orderNumber}</td></tr>
   <tr><td>Date</td><td class="right">${fmtDate(order.date)}</td></tr>
   <tr><td>Time</td><td class="right">${order.time}</td></tr>
-  <tr><td>Channel</td><td class="right">${order.channel}</td></tr></table>
+  <tr><td>Channel</td><td class="right">${esc(order.channel||'')}</td></tr>${order.platformOrderNumber?`<tr><td>Foodpanda Order #</td><td class="right bold">${esc(order.platformOrderNumber)}</td></tr>`:''}</table>
   <hr>
-  ${order.items.map(it=>`<div style="margin-bottom:6px;"><b>${it.qty} × ${esc(it.name)}</b>${it.beverageSelection?`<div style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="padding-left:10px;">Seasoning: ${esc(it.modifiers.map(x=>x.name).join(', '))}</div>`:''}${it.notes?`<div style="padding-left:10px;">- ${esc(it.notes)}</div>`:''}</div>`).join("")}
+  ${order.items.map(it=>`<div style="margin-bottom:6px;"><b>${it.qty} × ${esc(it.name)}</b>${it.beverageSelection?`<div style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="padding-left:10px;">Seasoning: ${esc(it.modifiers.map(x=>x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(', '))}</div>`:''}${it.notes?`<div style="padding-left:10px;">- ${esc(it.notes)}</div>`:''}</div>`).join("")}
   ${order.notes?`<hr><div>Kitchen notes: ${esc(order.notes)}</div>`:''}
   <hr>
   <div class="center" style="font-size:10px;">Printed ${new Date().toLocaleString()}</div>
@@ -2987,8 +3259,8 @@ function receiptHTML(order){
   const restaurant=`<div class="center bold">${esc(s.restaurantName)}</div>`;
   const contact=`${s.receiptShowAddress!==false&&s.address?`<div class="center" style="font-size:10px;">${esc(s.address)}</div>`:''}${s.receiptShowPhone!==false&&s.phone?`<div class="center" style="font-size:10px;">${esc(s.phone)}</div>`:''}`;
   const header=`<div class="receipt-header">${logo}${restaurant}${contact}</div>`;
-  const meta=`<table><tr><td>Order #</td><td class="right">${esc(order.orderNumber)}</td></tr><tr><td>Date/Time</td><td class="right">${fmtDate(order.date)}<br>${esc(order.time||'')}</td></tr><tr><td>Channel</td><td class="right">${esc(order.channel||'')}</td></tr>${order.customerName?`<tr><td>Customer</td><td class="right">${esc(order.customerName)}</td></tr>`:''}${order.customerPhone?`<tr><td>Phone</td><td class="right">${esc(order.customerPhone)}</td></tr>`:''}${order.address?`<tr><td colspan="2">Address: ${esc(order.address)}</td></tr>`:''}</table>`;
-  const items=order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;padding-left:8px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;padding-left:8px;">${esc(it.modifiers.map(x=>x.group+': '+x.name).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('');
+  const meta=`<table><tr><td>Order #</td><td class="right">${esc(order.orderNumber)}</td></tr><tr><td>Date/Time</td><td class="right">${fmtDate(order.date)}<br>${esc(order.time||'')}</td></tr><tr><td>Channel</td><td class="right">${esc(order.channel||'')}</td></tr>${order.platformOrderNumber?`<tr><td>Foodpanda Order #</td><td class="right">${esc(order.platformOrderNumber)}</td></tr>`:''}${order.customerName?`<tr><td>Customer</td><td class="right">${esc(order.customerName)}</td></tr>`:''}${order.customerPhone?`<tr><td>Phone</td><td class="right">${esc(order.customerPhone)}</td></tr>`:''}${order.address?`<tr><td colspan="2">Address: ${esc(order.address)}</td></tr>`:''}</table>`;
+  const items=order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;padding-left:8px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;padding-left:8px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('');
   // Customer receipt: retain original menu prices and subtotal, disclose only
   // the discount percentage (not the discount amount), then show final payable total.
   const receiptSubtotal=Number(order.subtotal)||0;
@@ -2999,11 +3271,11 @@ function receiptHTML(order){
   const footer=s.receiptShowFooter!==false&&s.receiptFooter?`<div class="receipt-footer center">${esc(s.receiptFooter)}</div>`:'';
 
   if(layout==='compact'){
-    return `<div style="font-size:10px;line-height:1.2;">${header}<hr><div style="display:flex;justify-content:space-between;"><span class="bold">#${esc(order.orderNumber)}</span><span>${fmtDate(order.date)} ${esc(order.time||'')}</span></div><div>${esc(order.channel||'')}${order.customerName?' · '+esc(order.customerName):''}</div><hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}</div>`;
+    return `<div style="font-size:10px;line-height:1.2;">${header}<hr><div style="display:flex;justify-content:space-between;"><span class="bold">#${esc(order.orderNumber)}</span><span>${fmtDate(order.date)} ${esc(order.time||'')}</span></div><div>${esc(order.channel||'')}${order.platformOrderNumber?' · FP #'+esc(order.platformOrderNumber):''}${order.customerName?' · '+esc(order.customerName):''}</div><hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}</div>`;
   }
 
   if(layout==='minimal'){
-    return `<div style="font-size:10px;line-height:1.25;"><div class="receipt-header">${restaurant}</div><div class="center" style="font-size:9px;">#${esc(order.orderNumber)} · ${fmtDate(order.date)} ${esc(order.time||'')}</div><hr><table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;">${esc(it.modifiers.map(x=>x.group+': '+x.name).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('')}</table><hr><div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${fmtMoney(receiptSubtotal)}</span></div>${receiptDiscount>0?`<div style="display:flex;justify-content:space-between;"><span>Discount (${discountPercentLabel})</span><span>Applied</span></div>`:''}<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${fmtMoney(order.total)}</span></div><div class="center" style="font-size:9px;margin-top:6px;">${esc(order.paymentMethod||'')}</div>${footer?`<hr>${footer}`:''}</div>`;
+    return `<div style="font-size:10px;line-height:1.25;"><div class="receipt-header">${restaurant}</div><div class="center" style="font-size:9px;">#${esc(order.orderNumber)} · ${fmtDate(order.date)} ${esc(order.time||'')}</div>${order.platformOrderNumber?`<div class="center" style="font-size:9px;font-weight:700;">Foodpanda Order # ${esc(order.platformOrderNumber)}</div>`:''}<hr><table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('')}</table><hr><div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${fmtMoney(receiptSubtotal)}</span></div>${receiptDiscount>0?`<div style="display:flex;justify-content:space-between;"><span>Discount (${discountPercentLabel})</span><span>Applied</span></div>`:''}<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${fmtMoney(order.total)}</span></div><div class="center" style="font-size:9px;margin-top:6px;">${esc(order.paymentMethod||'')}</div>${footer?`<hr>${footer}`:''}</div>`;
   }
 
   return `${header}${s.receiptShowOrderMeta!==false?`<hr>${meta}`:''}<hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}`;
@@ -3176,7 +3448,7 @@ function packingSlipHTML(order){
   <tr><td colspan="2">Address: ${esc(order.address||'—')}</td></tr>
   </table>
   <hr>
-  <table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}</td></tr>${it.beverageSelection?`<tr><td style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</td></tr>`:''}${(it.modifiers||[]).length?`<tr><td style="padding-left:10px;">${esc(it.modifiers.map(x=>x.group+': '+x.name).join(' · '))}</td></tr>`:''}${it.notes?`<tr><td style="padding-left:10px;">- ${esc(it.notes)}</td></tr>`:''}`).join("")}</table>
+  <table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}</td></tr>${it.beverageSelection?`<tr><td style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</td></tr>`:''}${(it.modifiers||[]).length?`<tr><td style="padding-left:10px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</td></tr>`:''}${it.notes?`<tr><td style="padding-left:10px;">- ${esc(it.notes)}</td></tr>`:''}`).join("")}</table>
   <hr>
   <table><tr><td>Payment Status</td><td class="right">${order.paymentMethod}</td></tr><tr><td class="bold">Total Due</td><td class="right bold">${fmtMoney(order.total)}</td></tr></table>
   `;
@@ -3224,7 +3496,6 @@ function salesReportPrintHTML(){
   const dayRows=Object.entries(d.byDay).sort((a,b)=>a[0].localeCompare(b[0]));
   const channelRows=Object.entries(d.byChannel).sort((a,b)=>b[1]-a[1]);
   const payRows=Object.entries(d.byPay).sort((a,b)=>b[1]-a[1]);
-  const orderRows=d.orders.slice().sort((a,b)=>orderDateTimeValue(a)-orderDateTimeValue(b));
   return `
     <div class="center bold" style="font-size:16px;">${esc(state.settings.restaurantName||"Bunkr22")}</div>
     <div class="center bold" style="font-size:13px;">SALES REPORT</div>
@@ -3261,11 +3532,32 @@ function salesReportPrintHTML(){
     <hr>
     <div class="bold">SALES BY PAYMENT METHOD</div>
     <table>${payRows.length?payRows.map(([n,v])=>`<tr><td>${esc(n)}</td><td class="right">${fmtMoney(v)}</td></tr>`).join(""):`<tr><td>No data</td></tr>`}</table>
-    <hr>
-    <div class="bold">ORDER DETAIL</div>
-    <table><tr><th>Order</th><th>Date</th><th>Channel</th><th>Payment</th><th class="right">Total</th></tr>
-      ${orderRows.length?orderRows.map(o=>`<tr><td>${esc(o.orderNumber)}</td><td>${fmtDate(o.date)} ${esc(o.time||"")}</td><td>${esc(o.channel)}</td><td>${esc(o.paymentMethod)}</td><td class="right">${fmtMoney(o.total)}</td></tr>`).join(""):`<tr><td colspan="5">No orders in this period.</td></tr>`}
-    </table>`;
+    `;
+
+}
+
+function exportSalesSummaryCSV(){
+  const d=salesReportData();
+  const rows=[
+    ["Report Type","Name","Quantity","Sales"],
+    ["Report Period",salesReportPeriodLabel(),"",""]
+  ];
+  Object.entries(d.byDay).sort((a,b)=>a[0].localeCompare(b[0])).forEach(([date,total])=>{
+    rows.push(["Sales by Day",date,"",Number(total||0).toFixed(2)]);
+  });
+  Object.entries(d.byItem).sort((a,b)=>b[1].rev-a[1].rev).forEach(([name,v])=>{
+    rows.push(["Sales by Menu Item",name,Number(v.qty||0),Number(v.rev||0).toFixed(2)]);
+  });
+  Object.entries(d.byCat).sort((a,b)=>b[1]-a[1]).forEach(([category,total])=>{
+    rows.push(["Sales by Category",category,"",Number(total||0).toFixed(2)]);
+  });
+  Object.entries(d.byChannel).sort((a,b)=>b[1]-a[1]).forEach(([channel,total])=>{
+    rows.push(["Sales by Channel",channel,"",Number(total||0).toFixed(2)]);
+  });
+  Object.entries(d.byPay).sort((a,b)=>b[1]-a[1]).forEach(([method,total])=>{
+    rows.push(["Sales by Payment Method",method,"",Number(total||0).toFixed(2)]);
+  });
+  downloadFile("sales-summary-"+todayISO()+".csv","\\uFEFF"+toCSV(rows),"text/csv;charset=utf-8");
 }
 
 function previewSalesReport(){
@@ -3298,8 +3590,8 @@ function plPrintHTML(){
   const cogs = orders.reduce((s,o)=>s+(o.cogs||0),0);
   const grossProfit = netSales-cogs;
   const commission = orders.reduce((s,o)=>s+o.commission,0);
-  const opex = expenses.reduce((s,e)=>s+Number(e.amount),0);
-  const netProfit = grossProfit-commission-opex;
+  const opex = 0;
+  const netProfit = grossProfit-commission;
   return `
   <div class="center bold" style="font-size:14px;">${esc(state.settings.restaurantName)}</div>
   <div class="center">Profit &amp; Loss Report — ${range}</div>
@@ -3311,7 +3603,6 @@ function plPrintHTML(){
   <tr><td>COGS</td><td class="right">-${fmtMoney(cogs)}</td></tr>
   <tr><td class="bold">Gross Profit</td><td class="right bold">${fmtMoney(grossProfit)}</td></tr>
   <tr><td>Commissions</td><td class="right">-${fmtMoney(commission)}</td></tr>
-  <tr><td>Expenses</td><td class="right">-${fmtMoney(opex)}</td></tr>
   <tr><td class="bold">NET PROFIT</td><td class="right bold">${fmtMoney(netProfit)}</td></tr>
   </table>`;
 }
@@ -3344,6 +3635,7 @@ function exportSalesCSV(){
 function exportPurchasesCSV(){
   const rows = [["Date","Invoice","Supplier","Ingredient","Qty","Unit","Price/Unit","Total","Payment Status"]];
   state.purchases.forEach(p=>rows.push([p.date,p.invoiceNumber,supplierName(p.supplierId),(getIngredient(p.ingredientId)||{}).name,p.qty,p.unit,p.pricePerUnit,p.total,p.paymentStatus]));
+  state.expenses.forEach(e=>rows.push([e.date,e.receiptRef||'Expense',e.supplier||'',`Expense: ${e.category||''} ${e.description||''}`,'','','',e.amount,e.paymentMethod||'Expense']));
   downloadFile("purchases.csv", toCSV(rows), "text/csv");
 }
 function exportExpensesCSV(){
@@ -3365,7 +3657,7 @@ function bindGlobalEvents(){
     view.nav=target;
     // Always reload the persisted database state when opening Order History.
     // This prevents an older browser tab from displaying a stale orders array.
-    if(target==='orders'){
+    if(target==='orders' || target==='credits'){
       clearTimeout(serverSaveTimer);
       render();
       const ok=await loadState();
@@ -3420,6 +3712,8 @@ function bindGlobalEvents(){
   if(view.nav==="pos") bindPOSEvents(app);
   if(view.nav==="orders") bindOrdersEvents(app);
   if(view.nav==="settlements") bindPlatformSettlementEvents(app);
+  if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow") bindMoneyFlowEvents(app);
+  if(view.nav==="credits") bindCreditEvents(app);
   if(view.nav==="menu") bindMenuEvents(app);
   if(view.nav==="deals") bindDealsEvents(app);
   if(view.nav==="recipes") bindRecipesEvents(app);
@@ -3437,7 +3731,7 @@ function bindGlobalEvents(){
 /* ---- POS ---- */
 function addPOSCartLine(m,modifiers,notes=''){
   const modifierKey=(modifiers||[]).map(x=>x.group+':'+x.name+'@'+(Number(x.price)||0)).join('|');
-  const linePrice=getMenuItemPrice(m,view.posOrder.channel||"Direct")+(modifiers||[]).reduce((sum,x)=>sum+(Number(x.price)||0),0);
+  const linePrice=getMenuItemPrice(m,view.posOrder.channel||"Direct")+(modifiers||[]).reduce((sum,x)=>sum+(Number(x.price)||0)*(Number(x.qty)||1),0);
   const existing=view.posCart.find(l=>l.menuItemId===m.id && (l.modifierKey||'')===modifierKey && !l.notes);
   if(existing) existing.qty++;
   else view.posCart.push({menuItemId:m.id,name:m.name,basePrice:getMenuItemPrice(m,view.posOrder.channel||"Direct"),price:linePrice,qty:1,notes,modifiers:modifiers||[],modifierKey});
@@ -3460,7 +3754,7 @@ function posModifierModalHTML(m){
         <div style="font-weight:800;margin-bottom:4px;">${esc(g.name||'Options')} ${g.required?'<span style="color:var(--bad)">*</span>':''}</div>
         <div class="foot-note" style="margin-bottom:9px;">${g.multi?'Select one or more — you can choose multiple':'Select one'}${!g.required?' · Optional':''}</div>
         <div class="modifier-pos-options">
-          ${g.options.map((o,oi)=>{const n=typeof o==='string'?o:(o.name||''); const p=typeof o==='string'?0:((view.posOrder.channel==='Foodpanda' && Number(o.pandaPrice)>0)?Number(o.pandaPrice):(Number(o.price)||0)); return `<button type="button" class="modifier-pos-choice" data-pos-mod-group="${gi}" data-pos-mod-option="${oi}"><span>${esc(n)}${p>0?` <small>+ ${fmtMoney(p)}</small>`:''}</span><b class="modifier-pos-check">✓</b></button>`;}).join('')}
+          ${g.options.map((o,oi)=>{const n=typeof o==='string'?o:(o.name||''); const p=typeof o==='string'?0:((view.posOrder.channel==='Foodpanda' && Number(o.pandaPrice)>0)?Number(o.pandaPrice):(Number(o.price)||0)); return `<div style="display:flex;align-items:center;gap:6px;"><button type="button" class="modifier-pos-choice" data-pos-mod-group="${gi}" data-pos-mod-option="${oi}"><span>${esc(n)}${p>0?` <small>+ ${fmtMoney(p)} each</small>`:''}</span><b class="modifier-pos-check">✓</b></button><input class="modifier-option-qty" data-pos-qty-group="${gi}" data-pos-qty-option="${oi}" type="number" min="1" step="1" value="1" aria-label="${esc(n)} quantity" style="display:none;width:68px;padding:8px 5px;text-align:center;"></div>`;}).join('')}
           ${!g.required?`<button type="button" class="modifier-pos-choice pos-mod-none" data-pos-mod-group="${gi}" data-pos-mod-option="-1"><span>No ${esc((g.name||'option').toLowerCase())}</span><b class="modifier-pos-check">✓</b></button>`:''}
         </div>
       </div>`;
@@ -3495,6 +3789,11 @@ function openPOSModifierModal(m){
             choices.forEach(x=>x.classList.remove('selected'));
             btn.classList.add('selected');
           }
+          const qtyInput=wrap.querySelector(`[data-pos-qty-group="${gi}"][data-pos-qty-option="${oi}"]`);
+          if(qtyInput) qtyInput.style.display=btn.classList.contains('selected')?'block':'none';
+          if(oi===-1 && btn.classList.contains('selected')){
+            wrap.querySelectorAll(`[data-pos-qty-group="${gi}"]`).forEach(input=>input.style.display='none');
+          }
         });
       });
       wrap.querySelector('#posModAdd').onclick=()=>{
@@ -3507,7 +3806,9 @@ function openPOSModifierModal(m){
           realChoices.forEach(btn=>{
             const oi=+btn.getAttribute('data-pos-mod-option');
             const o=g.options[oi];
-            if(o!==undefined){ const directPrice=typeof o==='string'?0:(Number(o.price)||0); const pandaPrice=typeof o==='string'?0:(Number(o.pandaPrice)||0); const activePrice=(view.posOrder.channel==='Foodpanda' && pandaPrice>0)?pandaPrice:directPrice; selected.push({group:g.name||'Options',name:typeof o==='string'?o:o.name,price:activePrice,directPrice,pandaPrice,cost:typeof o==='string'?0:(Number(o.cost)||0)}); }
+            if(o!==undefined){ const directPrice=typeof o==='string'?0:(Number(o.price)||0); const pandaPrice=typeof o==='string'?0:(Number(o.pandaPrice)||0); const activePrice=(view.posOrder.channel==='Foodpanda' && pandaPrice>0)?pandaPrice:directPrice; const qtyInput=wrap.querySelector(`[data-pos-qty-group="${gi}"][data-pos-qty-option="${oi}"]`);
+              const optionQty=Math.max(1,Math.floor(Number(qtyInput?.value)||1));
+              selected.push({group:g.name||'Options',name:typeof o==='string'?o:o.name,price:activePrice,directPrice,pandaPrice,cost:typeof o==='string'?0:(Number(o.cost)||0),qty:optionQty}); }
           });
         });
         if(!valid){toast('Please choose all required options');return;}
@@ -3539,7 +3840,8 @@ function renderPOS(){
   const ownerOrder = !!String(o.ownerName||"").trim();
   const isPROrder = o.ownerName==='PR';
   const ownerFoodCostPreview = ownerOrder && !isPROrder ? computeCartCOGS(cart) : 0;
-  const prSplitPreview = isPROrder ? Math.max(0,Number(totals.total)||0)/2 : 0;
+  const prTotalCostPreview = isPROrder ? Math.max(0,Number(computeCartCOGS(cart))||0) : 0;
+  const prSplitPreview = isPROrder ? Math.round((prTotalCostPreview/2)*100)/100 : 0;
   if(ownerOrder) totals.total = 0;
 
   return `
@@ -3584,7 +3886,8 @@ function renderPOS(){
             </select>
           </div>
         </div>
-        ${o.ownerName==='PR'?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">PR package: the full order value is split equally and added to both Mustafa's and Ayaan's Owner Orders records. It is not counted as a sale.</div>`:o.ownerName?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">Owner orders are not counted as sales; only the entered product cost is recorded.</div>`:''}
+        ${String(opts.channel||'').toLowerCase()==='foodpanda'?`<div class="field"><label>Foodpanda Platform Order Number *</label><input type="text" id="posPlatformOrderNumber" value="${esc(o.platformOrderNumber||'')}" placeholder="Enter Foodpanda order number" required></div>`:''}
+        ${o.ownerName==='PR'?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">PR package: only the food cost (manual Cost of Product, not selling price) is split 50/50 and added to both owners' records. It is not counted as a sale.</div>`:o.ownerName?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">Owner orders are not counted as sales; only the entered product cost is recorded.</div>`:''}
         <div class="field-row">
           <div class="field"><label>Customer Name</label><input type="text" id="posCustName" value="${esc(o.customerName||'')}" placeholder="Optional"></div>
           <div class="field"><label>Phone</label><input type="tel" id="posCustPhone" value="${esc(o.customerPhone||'')}" placeholder="Optional"></div>
@@ -3604,7 +3907,7 @@ function renderPOS(){
       <div class="ticket-lines">
         ${cart.length? cart.map((l,idx)=>`
           <div class="ticket-line">
-            <div class="tl-name">${esc(l.name)}${l.beverageSelection?`<div class="notes" style="margin-top:2px;">Beverage: ${esc(l.beverageSelection)}</div>`:''}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+x.name).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
+            <div class="tl-name">${esc(l.name)}${l.beverageSelection?`<div class="notes" style="margin-top:2px;">Beverage: ${esc(l.beverageSelection)}</div>`:''}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
               <input type="text" placeholder="add item note…" data-line-note="${idx}" value="${esc(l.notes||'')}" style="margin-top:5px;font-size:11.5px;padding:5px 7px;">
             </div>
             <div class="qty-ctrl">
@@ -3640,7 +3943,7 @@ function renderPOS(){
         ${opts.enableService?`<div class="tot-row"><span>Service Charge</span><span class="num">+ ${fmtMoney(totals.serviceAmount)}</span></div>`:''}
         <div class="tot-row"><span>Delivery</span><span class="num">+ ${fmtMoney(totals.deliveryCharge)}</span></div>
         <div class="tot-row"><span>Tip</span><span class="num">+ ${fmtMoney(totals.tip)}</span></div>
-        ${isPROrder?`<div class="tot-row"><span>PR Package Total Value</span><span class="num">${fmtMoney(calcOrderTotals(cart,opts).total)}</span></div><div class="tot-row"><span>Added to Mustafa</span><span class="num">${fmtMoney(prSplitPreview)}</span></div><div class="tot-row"><span>Added to Ayaan</span><span class="num">${fmtMoney(prSplitPreview)}</span></div>`:ownerOrder?`<div class="tot-row"><span>Owner Order Retail Value</span><span class="num">${fmtMoney(totals.subtotal)}</span></div><div class="tot-row"><span>Owner Food Cost</span><span class="num">${fmtMoney(ownerFoodCostPreview)}</span></div>`:''}
+        ${isPROrder?`<div class="tot-row"><span>PR Package Total Cost</span><span class="num">${fmtMoney(prTotalCostPreview)}</span></div><div class="tot-row"><span>Added to Mustafa</span><span class="num">${fmtMoney(prSplitPreview)}</span></div><div class="tot-row"><span>Added to Ayaan</span><span class="num">${fmtMoney(prSplitPreview)}</span></div>`:ownerOrder?`<div class="tot-row"><span>Owner Order Retail Value</span><span class="num">${fmtMoney(totals.subtotal)}</span></div><div class="tot-row"><span>Owner Food Cost</span><span class="num">${fmtMoney(ownerFoodCostPreview)}</span></div>`:''}
         <div class="tot-row grand"><span>${ownerOrder?'Owner Total Due':'Total Due'}</span><span class="num">${fmtMoney(totals.total)}</span></div>
         ${(o.paymentMethod==='Cash' && !ownerOrder)?`
           <div class="field" style="margin-top:8px;"><label>Cash Received</label><input type="number" id="posCashReceived" value="${o.cashReceived||''}" min="0"></div>
@@ -3724,12 +4027,18 @@ function bindPOSEvents(app){
   if(channelEl) channelEl.onchange=()=>{
     const channel=channelEl.value;
     view.posOrder.channel=channel;
+    // Foodpanda orders should be recorded against the platform settlement,
+    // unless this is an owner/PR order with its own payment handling.
+    if(String(channel).trim().toLowerCase()==='foodpanda' && !view.posOrder.ownerName){
+      view.posOrder.paymentMethod='Foodpanda/Platform';
+    }
     view.posCart.forEach(line=>{
       const m=getMenuItem(line.menuItemId);
-      if(m) line.price=getMenuItemPrice(m,channel)+(line.modifiers||[]).reduce((sum,x)=>sum+((channel==='Foodpanda' && Number(x.pandaPrice)>0)?Number(x.pandaPrice):(Number(x.directPrice??x.price)||0)),0);
+      if(m) line.price=getMenuItemPrice(m,channel)+(line.modifiers||[]).reduce((sum,x)=>sum+((channel==='Foodpanda' && Number(x.pandaPrice)>0)?Number(x.pandaPrice):(Number(x.directPrice??x.price)||0))*(Number(x.qty)||1),0);
     });
     render();
   };
+  bind('posPlatformOrderNumber','platformOrderNumber');
   bind('posCustName','customerName'); bind('posCustPhone','customerPhone');
   bind('posOwner','ownerName');
   const ownerEl=document.getElementById('posOwner');
@@ -3768,8 +4077,10 @@ async function placeOrder(){
   const isPROrder=selectedOrderType==='PR';
   const ownerName=selectedOrderType;
   const isOwnerOrder=OWNER_NAMES.includes(ownerName);
-  const prTotalValue=isPROrder?Number(totals.total)||0:0;
-  const prShare=isPROrder?Math.round((prTotalValue/2)*100)/100:0;
+  // PR owner accounts must use the manually entered product food cost (or
+  // recipe/deal cost fallback), never the menu selling price.
+  let prTotalValue=0;
+  let prShare=0;
   if(isOwnerOrder || isPROrder) totals.total=0;
   const enteredOrderDate=String(o.orderDate||todayISO());
   const enteredOrderTime=localTimeInputValue();
@@ -3779,10 +4090,12 @@ async function placeOrder(){
   if(enteredOrderDate>todayISO()){
     toast('Order date cannot be in the future.'); return;
   }
+  if(String(opts.channel).toLowerCase()==='foodpanda' && !String(o.platformOrderNumber||'').trim()){toast('Enter the Foodpanda platform order number.');return;}
+  if(!isOwnerOrder && !isPROrder && String(o.paymentMethod||"Cash")==="Credit" && !String(o.customerName||"").trim()){toast('Enter the customer name before saving a credit order.');return;}
   const order = {
     id:uid('ord'), orderNumber:nextOrderNumber(), date:enteredOrderDate, time:enteredOrderTime,
     enteredAt:new Date().toISOString(), entryType:(enteredOrderDate!==todayISO()?'Backdated':'POS'),
-    channel:opts.channel, ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerName:o.customerName||"", customerPhone:o.customerPhone||"",
+    channel:opts.channel, platformOrderNumber:String(o.platformOrderNumber||'').trim(), ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerName:o.customerName||"", customerPhone:o.customerPhone||"",
     address:o.address||"", notes:o.notes||"", paymentMethod:(isOwnerOrder||isPROrder)?"Owner / No Charge":(o.paymentMethod||"Cash"),
     items: cart.map(l=>{
       const d=l.dealId?getDeal(l.dealId):null;
@@ -3807,8 +4120,17 @@ async function placeOrder(){
   try{
     deductInventoryForOrder(order);
     if(isOwnerOrder) order.ownerCost=Number(order.cogs)||0;
-    if(isPROrder) order.ownerCost=0;
+    if(isPROrder){
+      // computeOrderCOGS uses menuItemFoodCost(), which prioritizes the
+      // manually entered Cost of Product, and dealCostSnapshot for deals.
+      prTotalValue=Math.max(0,Number(order.cogs)||0);
+      prShare=Math.round((prTotalValue/2)*100)/100;
+      order.prTotalValue=prTotalValue;
+      order.prShare=prShare;
+      order.ownerCost=prTotalValue;
+    }
     state.orders.unshift(order);
+    if(order.paymentMethod==="Credit"){state.credits||=[];state.credits.unshift({id:uid('credit'),orderId:String(order.id),orderNumber:order.orderNumber,name:String(order.customerName||'').trim(),phone:String(order.customerPhone||''),reference:String(order.notes||''),createdDate:order.date,createdTime:order.time,amount:Number(order.total)||0,paid:0,balance:Number(order.total)||0,payments:[]});}
     const savedCart=JSON.parse(JSON.stringify(view.posCart));
     const savedOrderForm=JSON.parse(JSON.stringify(view.posOrder));
     const saved=await persist(false);
@@ -4580,6 +4902,10 @@ function openPurchaseEditModal(purchase){
         else totalPurchasePrice=qty*pricePerUnit;
         const newIng=getIngredient(ingredientId);
         if(!newIng){toast("Select an ingredient");return;}
+        const paidAmount=Math.max(0,Number(wrap.querySelector('#pfPaidAmount').value)||0);
+        const paymentAccount=wrap.querySelector('#pfPaymentAccount').value;
+        if(paidAmount>totalPurchasePrice+0.001){toast("Amount paid cannot exceed purchase total.");return;}
+        if(paidAmount>0&&!['Cash','Bank'].includes(paymentAccount)){toast("Choose whether the payment came from Cash or Bank.");return;}
 
         const oldIng=getIngredient(purchase.ingredientId);
         if(!oldIng){toast("Original ingredient no longer exists");return;}
@@ -4615,6 +4941,7 @@ function openPurchaseEditModal(purchase){
             ingredientId,qty,unit,pricePerUnit,total:totalPurchasePrice,
             expiryDate:wrap.querySelector('#pfExpiry').value,
             paymentStatus:wrap.querySelector('#pfPayStatus').value,
+            paidAmount,paymentAccount,paymentDate:wrap.querySelector('#pfDate').value||todayISO(),
             notes:wrap.querySelector('#pfNotes').value
           });
           logMovement(oldIng.id,"Purchase Edit / Reversal",-oldQty,purchase.invoiceNumber||purchase.id,"Removed previous purchase values during edit");
@@ -4669,10 +4996,16 @@ function openPurchaseModal(){
         }
         const ing = getIngredient(ingredientId);
         if(!ing){ toast("Select an ingredient"); return; }
+        const payStatus=wrap.querySelector('#pfPayStatus').value;
+        const paidField=wrap.querySelector('#pfPaidAmount').value;
+        const paidAmount=paidField===''?(payStatus==='Paid'?totalPurchasePrice:0):Math.max(0,Number(paidField)||0);
+        const paymentAccount=wrap.querySelector('#pfPaymentAccount').value;
+        if(paidAmount>totalPurchasePrice+0.001){toast("Amount paid cannot exceed purchase total.");return;}
+        if(paidAmount>0&&!['Cash','Bank'].includes(paymentAccount)){toast("Choose whether the payment came from Cash or Bank.");return;}
         const purchase = {
           id:uid('pur'), date:wrap.querySelector('#pfDate').value||todayISO(), invoiceNumber:wrap.querySelector('#pfInvoice').value,
           supplierId:wrap.querySelector('#pfSupplier').value, ingredientId, qty, unit, pricePerUnit, total:totalPurchasePrice,
-          expiryDate:wrap.querySelector('#pfExpiry').value, paymentStatus:wrap.querySelector('#pfPayStatus').value, notes:wrap.querySelector('#pfNotes').value
+          expiryDate:wrap.querySelector('#pfExpiry').value, paymentStatus:payStatus, paidAmount, paymentAccount, paymentDate:wrap.querySelector('#pfDate').value||todayISO(), notes:wrap.querySelector('#pfNotes').value
         };
         mutate(()=>{
           const factor = UNIT_FAMILY[unit]===UNIT_FAMILY[ing.unit] ? UNIT_TO_BASE[unit]/UNIT_TO_BASE[ing.unit] : 1;
@@ -4746,9 +5079,13 @@ function openExpenseModal(){
       wrap.querySelector('#eSave').onclick=()=>{
         const amount = Number(wrap.querySelector('#efAmount').value)||0;
         if(amount<=0){ toast("Enter an amount greater than zero"); return; }
+        const paidAmount=wrap.querySelector('#efPaidAmount').value===''?amount:Math.max(0,Number(wrap.querySelector('#efPaidAmount').value)||0);
+        const paymentAccount=wrap.querySelector('#efPaymentAccount').value;
+        if(paidAmount>amount+0.001){toast('Amount paid cannot exceed expense amount.');return;}
+        if(paidAmount>0&&!['Cash','Bank'].includes(paymentAccount)){toast('Choose Cash or Bank for the payment.');return;}
         const exp = {
           id:uid('exp'), date:wrap.querySelector('#efDate').value||todayISO(), category:wrap.querySelector('#efCategory').value,
-          description:wrap.querySelector('#efDesc').value, amount, paymentMethod:wrap.querySelector('#efPayment').value,
+          description:wrap.querySelector('#efDesc').value, amount, paidAmount, paymentAccount, paymentDate:wrap.querySelector('#efDate').value||todayISO(), paymentMethod:wrap.querySelector('#efPayment').value,
           supplier:wrap.querySelector('#efSupplier').value, notes:wrap.querySelector('#efNotes').value,
           receiptRef:wrap.querySelector('#efRef').value, recurring:wrap.querySelector('#efRecurring').checked
         };
@@ -4807,6 +5144,8 @@ function bindReportsEvents(app){
   const from=document.getElementById('repFrom'), to=document.getElementById('repTo');
   if(from) from.onchange=()=>{ view.repCustom.from=from.value; if(view.repCustom.to && view.repCustom.to<from.value)view.repCustom.to=from.value; render(); };
   if(to) to.onchange=()=>{ view.repCustom.to=to.value; if(view.repCustom.from && view.repCustom.from>to.value)view.repCustom.from=to.value; render(); };
+  const exportCSV=document.getElementById('exportSalesSummaryCSVBtn');
+  if(exportCSV) exportCSV.onclick=exportSalesSummaryCSV;
   const preview=document.getElementById('previewSalesReportBtn');
   if(preview) preview.onclick=previewSalesReport;
   const print=document.getElementById('printSalesReportBtn');
@@ -4949,6 +5288,8 @@ function bindSettingsEvents(app){
       s.enableService = document.getElementById('stEnableService').checked;
       s.serviceChargeRate = Number(document.getElementById('stServiceRate').value)||0;
       s.cashierName = document.getElementById('stCashier').value;
+      s.businessDayStart = document.getElementById('stBusinessStart').value || '17:00';
+      s.businessDayEnd = document.getElementById('stBusinessEnd').value || '06:00';
       s.printerWidth = document.getElementById('stPrinterWidth').value;
       s.autoPrintReceipt = document.getElementById('stAutoPrintReceipt').checked;
       s.receiptFooter = document.getElementById('stFooter').value;
