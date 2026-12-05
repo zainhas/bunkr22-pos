@@ -1,0 +1,37 @@
+# Local test environment: the same Docker image Railway builds, plus MySQL.
+#   docker compose up --build      → http://localhost:8080
+#   docker compose down -v         → stop and delete the local test database
+#
+# The app reads the same MYSQL* variable names Railway provides,
+# so this exercises the exact production configuration path.
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: localdev
+      MYSQL_DATABASE: bunkr22_pos
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - dbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-plocaldev"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      MYSQLHOST: db
+      MYSQLPORT: "3306"
+      MYSQLUSER: root
+      MYSQLPASSWORD: localdev
+      MYSQLDATABASE: bunkr22_pos
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  dbdata:

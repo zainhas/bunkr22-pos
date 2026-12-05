@@ -1,0 +1,21 @@
+# Secrets — set these as Railway variables, never commit them.
+.env
+.env.*
+!.env.example
+
+# Restaurant data must never be committed: database dumps and app backups
+# contain customer names, phone numbers and full financials.
+*.sql
+!db/schema.sql
+*.sql.gz
+cloud-kitchen-backup-*.json
+backups/
+
+# Windows "downloaded from internet" markers from the XAMPP machine.
+*:Zone.Identifier
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

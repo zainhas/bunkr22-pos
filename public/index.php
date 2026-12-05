@@ -1,20 +1,61 @@
 <?php
 declare(strict_types=1);
 
-const DB_HOST = '127.0.0.1';
-const DB_NAME = 'bunkr22_pos';
-const DB_USER = 'root';
-const DB_PASS = '';
+// Read the first non-empty environment variable from a list of names.
+function env_value(string ...$names): ?string {
+    foreach ($names as $name) {
+        $value = getenv($name);
+        if ($value !== false && $value !== '') return $value;
+    }
+    return null;
+}
+
+// Database connection. On Railway these come from the service variables
+// (DB_* overrides, otherwise Railway's MYSQL* names). With no variables set,
+// the values fall back to the original local XAMPP setup.
+define('DB_HOST', env_value('DB_HOST', 'MYSQLHOST') ?? '127.0.0.1');
+define('DB_PORT', (int)(env_value('DB_PORT', 'MYSQLPORT') ?? '3306'));
+define('DB_NAME', env_value('DB_NAME', 'MYSQLDATABASE') ?? 'bunkr22_pos');
+define('DB_USER', env_value('DB_USER', 'MYSQLUSER') ?? 'root');
+define('DB_PASS', env_value('DB_PASS', 'MYSQLPASSWORD') ?? '');
+
+// Temporary password gate until Clerk is added. Only active when both
+// BASIC_AUTH_USER and BASIC_AUTH_PASSWORD are set; locally it does nothing.
+(function (): void {
+    $user = env_value('BASIC_AUTH_USER');
+    $pass = env_value('BASIC_AUTH_PASSWORD');
+    if ($user === null || $pass === null) return;
+    $givenUser = (string)($_SERVER['PHP_AUTH_USER'] ?? '');
+    $givenPass = (string)($_SERVER['PHP_AUTH_PW'] ?? '');
+    if (hash_equals($user, $givenUser) && hash_equals($pass, $givenPass)) return;
+    header('WWW-Authenticate: Basic realm="Bunkr22 POS", charset="UTF-8"');
+    http_response_code(401);
+    echo 'Authentication required.';
+    exit;
+})();
 
 function db(): PDO {
     static $pdo = null;
     if ($pdo instanceof PDO) return $pdo;
-    $pdo = new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
+    $pdo = new PDO('mysql:host='.DB_HOST.';port='.DB_PORT.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
     return $pdo;
+}
+
+// Create the tables on first run against an empty database (e.g. a new
+// Railway MySQL). Does nothing when app_state already exists.
+function ensure_schema(PDO $pdo): void {
+    try { $pdo->query("SELECT 1 FROM app_state LIMIT 1"); return; }
+    catch (PDOException $e) { if ((string)$e->getCode() !== '42S02') throw $e; }
+    $file = __DIR__.'/../db/schema.sql';
+    if (!is_file($file)) throw new RuntimeException('Database tables are missing and db/schema.sql was not found.');
+    $sql = preg_replace('/^\s*--.*$/m', '', (string)file_get_contents($file));
+    foreach (explode(';', (string)$sql) as $statement) {
+        if (trim($statement) !== '') $pdo->exec($statement);
+    }
 }
 
 function json_response(bool $ok, $state = null, string $error = ''): never {
@@ -77,7 +118,7 @@ $action=$_GET['action']??'';
 if($action!==''){
     try{
         $pdo=db();
-        $pdo->query("SELECT 1 FROM app_state LIMIT 1");
+        ensure_schema($pdo);
         if($action==='health') json_response(true,['php'=>PHP_VERSION,'database'=>DB_NAME,'connected'=>true]);
         if($action==='state'){
             $r=$pdo->query("SELECT state_json FROM app_state WHERE state_key='main' LIMIT 1")->fetch();
@@ -107,6 +148,7 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='reset_state'){
+            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
             $pdo->exec("DELETE FROM app_state WHERE state_key='main'"); json_response(true,null);
         }
         throw new RuntimeException('Unknown API action.');
