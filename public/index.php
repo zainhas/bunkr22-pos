@@ -15,6 +15,21 @@ define('DB_NAME', $configuredDatabase);
 define('DB_USER', (string)(getenv('DB_USER') ?: getenv('MYSQLUSER') ?: (isset($dbUrl['user']) ? rawurldecode($dbUrl['user']) : 'root')));
 define('DB_PASS', (string)(getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: (isset($dbUrl['pass']) ? rawurldecode($dbUrl['pass']) : '')));
 
+// Temporary password gate until Clerk is added. Only active when both
+// BASIC_AUTH_USER and BASIC_AUTH_PASSWORD are set; locally it does nothing.
+(function (): void {
+    $user = (string)(getenv('BASIC_AUTH_USER') ?: '');
+    $pass = (string)(getenv('BASIC_AUTH_PASSWORD') ?: '');
+    if ($user === '' || $pass === '') return;
+    $givenUser = (string)($_SERVER['PHP_AUTH_USER'] ?? '');
+    $givenPass = (string)($_SERVER['PHP_AUTH_PW'] ?? '');
+    if (hash_equals($user, $givenUser) && hash_equals($pass, $givenPass)) return;
+    header('WWW-Authenticate: Basic realm="Bunkr22 POS", charset="UTF-8"');
+    http_response_code(401);
+    echo 'Authentication required.';
+    exit;
+})();
+
 function db(): PDO {
     static $pdo = null;
     if ($pdo instanceof PDO) return $pdo;
@@ -24,6 +39,19 @@ function db(): PDO {
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
     return $pdo;
+}
+
+// Create the tables on first run against an empty database (e.g. a new
+// Railway MySQL). Does nothing when app_state already exists.
+function ensure_schema(PDO $pdo): void {
+    try { $pdo->query("SELECT 1 FROM app_state LIMIT 1"); return; }
+    catch (PDOException $e) { if ((string)$e->getCode() !== '42S02') throw $e; }
+    $file = __DIR__.'/../db/schema.sql';
+    if (!is_file($file)) throw new RuntimeException('Database tables are missing and db/schema.sql was not found.');
+    $sql = preg_replace('/^\s*--.*$/m', '', (string)file_get_contents($file));
+    foreach (explode(';', (string)$sql) as $statement) {
+        if (trim($statement) !== '') $pdo->exec($statement);
+    }
 }
 
 function json_response(bool $ok, $state = null, string $error = ''): never {
@@ -86,7 +114,7 @@ $action=$_GET['action']??'';
 if($action!==''){
     try{
         $pdo=db();
-        $pdo->query("SELECT 1 FROM app_state LIMIT 1");
+        ensure_schema($pdo);
         if($action==='health') json_response(true,['php'=>PHP_VERSION,'database'=>DB_NAME,'connected'=>true]);
         if($action==='state'){
             $r=$pdo->query("SELECT state_json FROM app_state WHERE state_key='main' LIMIT 1")->fetch();
@@ -116,6 +144,7 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='reset_state'){
+            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
             $pdo->exec("DELETE FROM app_state WHERE state_key='main'"); json_response(true,null);
         }
         throw new RuntimeException('Unknown API action.');
@@ -1629,27 +1658,55 @@ function crmCustomerKey(name,phone){
   const p=crmPhoneKey(phone);
   return p ? 'phone:'+p : (crmNameKey(name) ? 'name:'+crmNameKey(name) : '');
 }
+// How a customer appears in the POS suggestions. The phone tells apart
+// customers who share a name.
+function crmPickerLabel(c){ const n=String(c?.name||'').trim(), ph=String(c?.phone||'').trim(); return ph?n+' · '+ph:n; }
 function crmIsCustomerOrder(o){
   return !!o && !String(o.ownerName||'').trim() && o.orderType!=='PR' &&
     (!!String(o.customerName||'').trim() || !!crmPhoneKey(o.customerPhone));
 }
-function crmUpsertFromOrder(order){
+// Customer lookup indexes. Built once per sync so matching stays fast as the
+// order history grows (the old version compared every order with every customer).
+function crmIndexAdd(idx,c){
+  idx.byId.set(String(c.id),c);
+  const p=crmPhoneKey(c.phone), n=crmNameKey(c.name);
+  if(p){ if(!idx.byPhone.has(p)) idx.byPhone.set(p,c); }
+  else if(n && !idx.byNameNoPhone.has(n)) idx.byNameNoPhone.set(n,c);
+}
+function crmBuildIndex(){
+  const idx={byId:new Map(),byPhone:new Map(),byNameNoPhone:new Map()};
+  (state.customers||[]).forEach(c=>crmIndexAdd(idx,c));
+  return idx;
+}
+// Matching rules:
+//  1. An order already linked to a customer (chosen at the POS) keeps that link.
+//  2. An order with a phone number matches only the customer with that phone.
+//  3. An order without a phone matches only a name-only customer with the same
+//     name.
+// Name-only and phone customers are never merged automatically, so different
+// people who share a name (e.g. "Ali") stay separate. To merge, pick the
+// customer at the POS or add the phone in the CRM.
+function crmUpsertFromOrder(order,idx){
   if(!crmIsCustomerOrder(order)) return null;
   state.customers ||= [];
-  const key=crmCustomerKey(order.customerName,order.customerPhone);
-  if(!key) return null;
+  idx ||= crmBuildIndex();
   const phoneKey=crmPhoneKey(order.customerPhone), nameKey=crmNameKey(order.customerName);
-  let c=state.customers.find(x=>String(x.id)===String(order.customerId||'')) || state.customers.find(x=>
-    (phoneKey && crmPhoneKey(x.phone)===phoneKey) ||
-    (nameKey && crmNameKey(x.name)===nameKey && (!crmPhoneKey(x.phone)||!phoneKey))
-  );
+  if(!phoneKey && !nameKey) return null;
+  let c=order.customerId ? idx.byId.get(String(order.customerId)) : null;
+  if(!c) c=phoneKey ? idx.byPhone.get(phoneKey) : idx.byNameNoPhone.get(nameKey);
   if(!c){
     c={id:uid('cust'),name:String(order.customerName||'').trim()||'Customer',phone:String(order.customerPhone||'').trim(),
       address:String(order.address||'').trim(),notes:'',createdAt:order.enteredAt||new Date().toISOString(),source:'POS'};
     state.customers.push(c);
+    crmIndexAdd(idx,c);
   }else{
     if(!c.name || c.name==='Customer') c.name=String(order.customerName||'').trim()||c.name;
-    if(!c.phone && order.customerPhone) c.phone=String(order.customerPhone).trim();
+    if(!c.phone && String(order.customerPhone||'').trim()){
+      const oldNameKey=crmNameKey(c.name);
+      c.phone=String(order.customerPhone).trim();
+      if(idx.byNameNoPhone.get(oldNameKey)===c) idx.byNameNoPhone.delete(oldNameKey);
+      if(phoneKey && !idx.byPhone.has(phoneKey)) idx.byPhone.set(phoneKey,c);
+    }
     if(!c.address && order.address) c.address=String(order.address).trim();
   }
   order.customerId=c.id;
@@ -1658,15 +1715,39 @@ function crmUpsertFromOrder(order){
 function syncCustomersFromOrders(){
   if(!state) return;
   state.customers ||= [];
-  (state.orders||[]).slice().reverse().forEach(o=>crmUpsertFromOrder(o));
+  state.settings ||= {};
+  const idx=crmBuildIndex();
+  // One-time repair for data saved by the first CRM version, which attached
+  // orders without a phone to any same-named customer who had one.
+  if(state.settings.crmMatchVersion!==2){
+    (state.orders||[]).forEach(o=>{
+      if(!o.customerId || crmPhoneKey(o.customerPhone)) return;
+      const linked=idx.byId.get(String(o.customerId));
+      if(linked && crmPhoneKey(linked.phone)) o.customerId='';
+    });
+    state.settings.crmMatchVersion=2;
+  }
+  (state.orders||[]).slice().reverse().forEach(o=>crmUpsertFromOrder(o,idx));
 }
-function crmCustomerStats(customer){
-  const key=crmCustomerKey(customer.name,customer.phone);
-  const orders=(state.orders||[]).filter(o=>{
-    if(!crmIsCustomerOrder(o)) return false;
-    return (customer.id && String(o.customerId||'')===String(customer.id)) ||
-      crmCustomerKey(o.customerName,o.customerPhone)===key;
-  }).sort((a,b)=>orderDateTimeValue(b)-orderDateTimeValue(a));
+// Group customer orders once, so each customer's stats are a lookup, not a scan.
+function crmOrderIndex(){
+  const byCustomerId=new Map(), byKey=new Map(), position=new Map(), when=new Map();
+  (state.orders||[]).forEach((o,i)=>{
+    if(!crmIsCustomerOrder(o)) return;
+    position.set(o,i); when.set(o,orderDateTimeValue(o));
+    if(o.customerId){ const k=String(o.customerId); if(!byCustomerId.has(k)) byCustomerId.set(k,[]); byCustomerId.get(k).push(o); }
+    const key=crmCustomerKey(o.customerName,o.customerPhone);
+    if(key){ if(!byKey.has(key)) byKey.set(key,[]); byKey.get(key).push(o); }
+  });
+  return {byCustomerId,byKey,position,when};
+}
+function crmCustomerStats(customer,index){
+  index ||= crmOrderIndex();
+  const seen=new Set(), orders=[];
+  const add=o=>{ if(!seen.has(o)){ seen.add(o); orders.push(o); } };
+  if(customer.id) (index.byCustomerId.get(String(customer.id))||[]).forEach(add);
+  (index.byKey.get(crmCustomerKey(customer.name,customer.phone))||[]).forEach(add);
+  orders.sort((a,b)=>(index.when.get(b)-index.when.get(a)) || (index.position.get(a)-index.position.get(b)));
   const valid=orders.filter(o=>o.status!=='Cancelled');
   const spend=valid.reduce((sum,o)=>sum+(Number(o.total)||0),0);
   const first=valid.length?valid[valid.length-1]:null;
@@ -1686,7 +1767,8 @@ function crmCustomerStats(customer){
 }
 function crmAllCustomers(){
   syncCustomersFromOrders();
-  return (state.customers||[]).map(c=>({customer:c,...crmCustomerStats(c)}))
+  const index=crmOrderIndex();
+  return (state.customers||[]).map(c=>({customer:c,...crmCustomerStats(c,index)}))
     .sort((a,b)=>orderDateTimeValue(b.last||{})-orderDateTimeValue(a.last||{}));
 }
 function renderCRM(){
@@ -4207,7 +4289,7 @@ function renderPOS(){
         ${String(opts.channel||'').toLowerCase()==='foodpanda'?`<div class="field"><label>Foodpanda Platform Order Number *</label><input type="text" id="posPlatformOrderNumber" value="${esc(o.platformOrderNumber||'')}" placeholder="Enter Foodpanda order number" required></div>`:''}
         ${o.ownerName==='PR'?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">PR package: only the food cost (manual Cost of Product, not selling price) is split 50/50 and added to both owners' records. It is not counted as a sale.</div>`:o.ownerName?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">Owner orders are not counted as sales; only the entered product cost is recorded.</div>`:''}
         <div class="field-row">
-          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" list="posCustomerList" value="${esc(o.customerName||'')}" placeholder="Search or enter customer"><datalist id="posCustomerList">${(state.customers||[]).map(c=>`<option value="${esc(c.name||'')}" label="${esc(c.phone||'')}"></option>`).join('')}</datalist></div>
+          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" list="posCustomerList" value="${esc(o.customerName||'')}" placeholder="Search or enter customer"><datalist id="posCustomerList">${(state.customers||[]).map(c=>`<option value="${esc(crmPickerLabel(c))}"></option>`).join('')}</datalist></div>
           <div class="field"><label>Phone</label><input type="tel" id="posCustPhone" value="${esc(o.customerPhone||'')}" placeholder="Optional"></div>
         </div>
         <div class="field"><label>Delivery Address</label><input type="text" id="posAddress" value="${esc(o.address||'')}" placeholder="Optional"></div>
@@ -4369,9 +4451,17 @@ function bindPOSEvents(app){
     render();
   };
   if(posCustomerName) posCustomerName.onchange=()=>{
-    const key=crmNameKey(posCustomerName.value);
-    const match=(state.customers||[]).find(c=>crmNameKey(c.name)===key);
-    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerName=posCustomerName.value;}
+    const typed=posCustomerName.value;
+    // A suggestion ("Name · phone") identifies one customer exactly.
+    let match=(state.customers||[]).find(c=>crmPickerLabel(c)===typed.trim());
+    // A plain name only auto-fills when exactly one customer has that name.
+    if(!match){
+      const key=crmNameKey(typed);
+      const same=key?(state.customers||[]).filter(c=>crmNameKey(c.name)===key):[];
+      if(same.length===1) match=same[0];
+      else if(same.length>1) toast(same.length+' customers are named '+typed.trim()+'. Pick one from the list or enter the phone number.');
+    }
+    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerName=typed;}
     if(!match) render();
   };
   if(posCustomerPhone) posCustomerPhone.onchange=()=>{

@@ -3,7 +3,21 @@
 Point-of-sale and back-office system for the Bunkr22 cloud kitchen: orders and
 KOT printing, menu/deals/recipes, inventory and production, purchases and
 suppliers, expenses and waste, Foodpanda settlements, cash/bank money flow,
-customer credit, owner accounts, P&L and sales analytics.
+customer credit, owner accounts, customer CRM, P&L and sales analytics.
+A Desktop / Mobile / Auto layout switch (saved per device) makes it usable on
+phones and tablets.
+
+### Customer CRM matching
+
+Customers are built from orders automatically (owner and PR orders excluded):
+
+- An order the cashier linked by picking a customer at the POS keeps that link.
+- An order with a phone number matches only the customer with that phone.
+- An order without a phone matches only a name-only customer with that name.
+
+Name-only and phone customers are never merged automatically, so different
+people who share a name stay separate. The POS suggestions show
+"Name · phone" so the cashier can pick the right one.
 
 The whole app is one file, `public/index.php`: a small PHP JSON API plus a
 vanilla-JavaScript single-page app.
@@ -77,25 +91,38 @@ The app also still runs unchanged from XAMPP: copy `public/index.php` into
 
 Every push to `main` redeploys automatically.
 
-## TODO: data migration (live restaurant data → Railway)
+## Data migration (laptop → Railway)
 
-The live database is on the restaurant computer (XAMPP, MariaDB 10.11).
+All live data is the single `app_state` document, so the app's own
+**Export Full Backup** / **Import Backup** buttons move everything: orders,
+inventory, purchases, expenses, credits, settlements, settings and the order
+counter. No command-line tools needed. (Rehearsed from MariaDB 10.11 to MySQL 9:
+every count and total matched, and numbering continued.)
 
-1. On the restaurant computer, export:
-   - In the app: **Settings → Export Backup** (JSON).
-   - Database dump:
-     `C:\xampp\mysql\bin\mysqldump.exe -u root --single-transaction bunkr22_pos > bunkr22_pos.sql`
-2. MariaDB 10.11.8+ adds a first line (`/*M!999999\- enable the sandbox mode */`)
-   that the MySQL client rejects. Delete that line before importing.
-3. Do a rehearsal import into Railway, check order counts and totals, then
-   wipe it.
-4. Real cutover in the daytime, before the 17:00 business-day start: fresh
-   backup and dump → import → compare `SHA2(state_json, 256)` of the `app_state`
-   row on both sides → point the restaurant browser at the Railway URL →
-   stop the local MySQL so nothing writes to the old copy.
+Do it in the daytime, before the 17:00 business-day start, with no orders
+being taken.
 
-Never commit dumps or backups. `.gitignore` blocks `*.sql` (except the schema)
-and `cloud-kitchen-backup-*.json`.
+1. **Laptop:** refresh the app → **Settings → Export Full Backup (JSON)**.
+2. **Laptop, extra safety copy:** phpMyAdmin → `bunkr22_pos` → **Export → Go**.
+   Keep both files somewhere safe, never in this repo.
+3. **Laptop:** run the check snippet below in the browser console (F12) and
+   screenshot the table.
+4. **Railway:** **Settings → Import Backup** → pick the JSON file. Wait 5–10
+   seconds after the "Backup imported successfully" message (the save runs
+   in the background), then reload the page.
+5. **Railway:** run the same snippet. Every row must match step 3.
+6. **Cutover:** XAMPP Control Panel → stop Apache and MySQL on the laptop.
+   Use only the Railway URL from now on.
+
+**Rollback:** exporting never changes the laptop's data. Until real orders are
+entered on Railway, restarting XAMPP on the laptop puts you back exactly
+where you were.
+
+Check snippet (paste into the browser console on each side):
+
+```js
+(async()=>{const s=(await (await fetch(location.pathname+'?action=state',{cache:'no-store'})).json()).state,n=a=>(a||[]).length,t=(a,k)=>(a||[]).reduce((x,o)=>x+(Number(o[k])||0),0).toFixed(2);console.table({'Orders':n(s.orders),'Order totals':t(s.orders,'total'),'Purchases':n(s.purchases),'Purchase totals':t(s.purchases,'total'),'Expenses':n(s.expenses),'Expense totals':t(s.expenses,'amount'),'Menu items':n(s.menu),'Deals':n(s.deals),'Ingredients':n(s.ingredients),'Stock on hand':t(s.ingredients,'currentStock'),'Credit accounts':n(s.credits),'Settlements':n(s.platformSettlements),'Next order #':s.settings.orderCounter})})()
+```
 
 ## Roadmap
 
