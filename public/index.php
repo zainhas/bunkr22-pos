@@ -61,6 +61,21 @@ function json_response(bool $ok, $state = null, string $error = ''): never {
     exit;
 }
 
+// Writes must come from the app's own page. A form or script on another site
+// can make the browser send a POST (with the saved Basic Auth login attached),
+// but it cannot send Content-Type: application/json without a CORS preflight,
+// which this app never approves. Browsers that send Sec-Fetch-Site also say
+// directly whether the request came from this site.
+function require_same_origin_json_post(): void {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') throw new RuntimeException('POST required.');
+    $type = strtolower(trim(explode(';', (string)($_SERVER['CONTENT_TYPE'] ?? ''))[0]));
+    $site = strtolower(trim((string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '')));
+    if ($type !== 'application/json' || ($site !== '' && $site !== 'same-origin')) {
+        http_response_code(403);
+        json_response(false, null, 'Request blocked: writes are accepted only from the POS page itself.');
+    }
+}
+
 function default_state_from_db(PDO $pdo): array {
     $state = [
         'settings'=>[
@@ -126,7 +141,7 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='save_state'){
-            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
+            require_same_origin_json_post();
             $body=json_decode(file_get_contents('php://input')?:'{}',true); $state=$body['state']??null;
             if(!is_array($state)) throw new RuntimeException('Missing state.');
             $j=json_encode($state,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
@@ -144,7 +159,7 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='reset_state'){
-            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
+            require_same_origin_json_post();
             $pdo->exec("DELETE FROM app_state WHERE state_key='main'"); json_response(true,null);
         }
         throw new RuntimeException('Unknown API action.');
@@ -823,17 +838,40 @@ async function api(action, payload){
     });
     const json = await res.json();
     if(!res.ok || json.error) throw new Error(json.error || 'Server request failed');
-    if(json.state !== undefined) state=json.state;
+    // Callers decide whether to use json.state. A save response must never
+    // replace the in-memory state: changes made while it was in flight would be lost.
     return json;
   }catch(e){ console.error(e); toast('⚠ '+e.message); return null; }
 }
+// Saving. Every change bumps changeVersion; a successful save records the
+// version it sent in savedVersion. Saves run one at a time, in order, and each
+// sends the newest state, so an older save can never land after a newer one.
 let serverSaveTimer=null;
-function scheduleSave(){ clearTimeout(serverSaveTimer); serverSaveTimer=setTimeout(()=>persist(true),300); }
-async function persist(showError=true){
-  if(!state) return null;
-  const result=await api('save_state',{state});
-  if(!result && showError) toast('⚠ Could not save POS data');
-  return result;
+let saveChain=Promise.resolve();
+let changeVersion=0, savedVersion=0;
+function hasUnsavedChanges(){ return changeVersion>savedVersion; }
+function scheduleSave(){ changeVersion++; clearTimeout(serverSaveTimer); serverSaveTimer=setTimeout(()=>{ serverSaveTimer=null; persist(true); },300); }
+function persist(showError=true){
+  if(serverSaveTimer){ clearTimeout(serverSaveTimer); serverSaveTimer=null; }
+  changeVersion++; // callers that save directly have changed state too
+  const run=saveChain.then(async()=>{
+    if(!state) return null;
+    const version=changeVersion;
+    const result=await api('save_state',{state});
+    if(result && result.ok===true) savedVersion=Math.max(savedVersion,version);
+    else if(showError) toast('⚠ Could not save POS data');
+    return result;
+  });
+  saveChain=run.catch(()=>null);
+  return run;
+}
+// Send any change still waiting for its save timer (or whose save failed), and
+// wait for saves already on their way, so a reload from MySQL never overwrites
+// newer local changes.
+async function flushSaves(){
+  if(serverSaveTimer || hasUnsavedChanges()) persist(false);
+  await saveChain;
+  return !hasUnsavedChanges();
 }
 function mutate(fn){ fn(); scheduleSave(); render(); }
 function rebuildInventoryCostsFromPurchases(){
@@ -908,9 +946,19 @@ function migrateState(){
   if(!s.globalModifierGroups.length && legacyGroups.length) s.globalModifierGroups=legacyGroups;
 }
 async function loadState(){
+  if(!(await flushSaves())){
+    // A change could not be saved. Keep it on screen instead of replacing it
+    // with the older copy from MySQL; the next change retries the save.
+    toast('⚠ Recent changes are not saved yet, so this screen was not reloaded. Check the connection.');
+    return false;
+  }
+  const versionBeforeLoad=changeVersion;
   const result=await api('state');
-  if(result && result.state){ state=result.state; migrateState(); return true; }
-  return false;
+  if(!result || !result.state) return false;
+  // Something changed while the copy was downloading: keep the newer local
+  // state (its save is already scheduled) rather than the older download.
+  if(changeVersion!==versionBeforeLoad) return true;
+  state=result.state; migrateState(); return true;
 }
 
 async function refreshData(){
@@ -1692,8 +1740,10 @@ function renderMoneyFlow(account){
     +(state.platformSettlements||[]).filter(r=>Number(r.amountReceived)>0&&!r.receivingAccount).reduce((sum,r)=>sum+Number(r.amountReceived||0),0)
     +(state.credits||[]).reduce((sum,c)=>sum+(c.payments||[]).filter(p=>Number(p.amount)>0&&!p.receivingAccount).reduce((x,p)=>x+Number(p.amount||0),0),0)
     +(state.expenses||[]).filter(e=>Number(e.paidAmount??e.amount)>0&&!(e.paymentAccount||moneyAccountForMethod(e.paymentMethod))).reduce((sum,e)=>sum+(Number(e.paidAmount??e.amount)||0),0)
-    +(state.orders||[]).filter(o=>o.status!=='Cancelled'&&!o.ownerName&&!['Credit','Foodpanda/Platform','Owner / No Charge'].includes(String(o.paymentMethod||'Cash'))&&!(o.moneyAccount||moneyAccountForMethod(o.paymentMethod))).reduce((sum,o)=>sum+Number(o.total||0),0)
-    +(state.ownerPayments||[]).reduce((sum,p)=>sum+Number(p.amount||0),0);
+    // Same order rules as moneyFlowEvents(): only sales it would count, but cannot place in Cash or Bank.
+    +(state.orders||[]).filter(o=>o.status!=='Cancelled'&&!o.ownerName&&o.orderType!=='PR'&&String(o.channel||'').toLowerCase()!=='foodpanda'&&!['Credit','Foodpanda/Platform','Owner / No Charge'].includes(String(o.paymentMethod||'Cash'))&&!['Cash','Bank'].includes(o.moneyAccount||moneyAccountForMethod(o.paymentMethod))).reduce((sum,o)=>sum+Number(o.total||0),0)
+    // Only owner payments with no Cash/Bank account; assigned ones are already in the balances.
+    +(state.ownerPayments||[]).filter(p=>Number(p.amount)>0&&!['Cash','Bank'].includes(p.receivingAccount)).reduce((sum,p)=>sum+Number(p.amount||0),0);
   return `
   <div class="panel" style="margin-bottom:16px;">
     <div class="panel-head"><div><h3>Daily / Monthly Money Flow</h3><div class="foot-note">Actual receipts and payments, separate from profit.</div></div>
@@ -3350,7 +3400,7 @@ function renderPurchases(){
         if(p.isExpense)return `<tr><td>${fmtDate(p.date)}</td><td class="mono">${esc(p.invoiceNumber||'Expense')}</td><td>${esc(p.supplier||'—')}</td><td><b>Expense</b><div class="foot-note">${esc(p.category||'')}</div>${esc(p.description||'')}</td><td class="num">—</td><td class="num">—</td><td class="num">${fmtMoney(p.total)}</td><td>${esc(p.paymentStatus||'')}</td><td>—</td><td><span class="badge">Expense</span></td></tr>`;
         const ing = getIngredient(p.ingredientId);
         return `<tr><td>${fmtDate(p.date)}</td><td class="mono">${esc(p.invoiceNumber||'—')}</td><td>${esc(supplierName(p.supplierId))}</td>
-          <td>${ing?esc(ing.name):'—'}</td><td class="num">${fmtNum(p.qty,2)} ${p.unit}</td><td class="num">${fmtMoney(p.pricePerUnit)}</td>
+          <td>${ing?esc(ing.name):'—'}</td><td class="num">${fmtNum(p.qty,2)} ${p.unit}</td><td class="num">${fmtMoney(purchaseUnitPrice(p))}</td>
           <td class="num">${fmtMoney(p.total)}</td><td>${esc(p.paymentStatus||'')}<div class="foot-note">${fmtMoney(p.paidAmount!=null?p.paidAmount:(p.paymentStatus==='Paid'?p.total:0))} paid · ${esc(p.paymentAccount||'Account unassigned')}</div></td><td>${p.expiryDate?fmtDate(p.expiryDate):'—'}</td>
           <td><button class="btn sm ghost" data-edit-purchase="${esc(p.id)}" title="Edit purchase">Edit</button><button class="btn sm danger" data-delete-purchase="${esc(p.id)}" title="Delete purchase and reverse stock">Delete</button></td></tr>`;
       }).join("") : `<tr><td colspan="10" class="empty">No purchases or expenses recorded yet.</td></tr>`}
@@ -3358,6 +3408,9 @@ function renderPurchases(){
   </div>`;
 }
 function supplierName(id){ const s=state.suppliers.find(s=>s.id===id); return s? s.name : "—"; }
+// Purchases saved by the app store pricePerUnit; purchases seeded from the old
+// MySQL tables store unitPrice instead.
+function purchaseUnitPrice(p){ const v=Number(p?.pricePerUnit ?? p?.unitPrice ?? 0); return Number.isFinite(v)?v:0; }
 
 function purchaseFormHTML(){
   return `
@@ -4220,7 +4273,7 @@ function exportSalesCSV(){
 }
 function exportPurchasesCSV(){
   const rows = [["Date","Invoice","Supplier","Ingredient","Qty","Unit","Price/Unit","Total","Payment Status"]];
-  state.purchases.forEach(p=>rows.push([p.date,p.invoiceNumber,supplierName(p.supplierId),(getIngredient(p.ingredientId)||{}).name,p.qty,p.unit,p.pricePerUnit,p.total,p.paymentStatus]));
+  state.purchases.forEach(p=>rows.push([p.date,p.invoiceNumber,supplierName(p.supplierId),(getIngredient(p.ingredientId)||{}).name,p.qty,p.unit,purchaseUnitPrice(p),p.total,p.paymentStatus]));
   state.expenses.forEach(e=>rows.push([e.date,e.receiptRef||'Expense',e.supplier||'',`Expense: ${e.category||''} ${e.description||''}`,'','','',e.amount,e.paymentMethod||'Expense']));
   downloadFile("purchases.csv", toCSV(rows), "text/csv");
 }
@@ -4244,7 +4297,6 @@ function bindGlobalEvents(){
     // Always reload the persisted database state when opening Order History.
     // This prevents an older browser tab from displaying a stale orders array.
     if(target==='orders' || target==='credits' || target==='crm'){
-      clearTimeout(serverSaveTimer);
       render();
       const ok=await loadState();
       if(!ok){ toast('Could not load the latest Order History from MySQL.'); return; }
@@ -4714,6 +4766,9 @@ async function placeOrder(){
   }
   if(String(opts.channel).toLowerCase()==='foodpanda' && !String(o.platformOrderNumber||'').trim()){toast('Enter the Foodpanda platform order number.');return;}
   if(!isOwnerOrder && !isPROrder && String(o.paymentMethod||"Cash")==="Credit" && !String(o.customerName||"").trim()){toast('Enter the customer name before saving a credit order.');return;}
+  // Snapshot before nextOrderNumber() advances the counter, so a failed save
+  // rolls the counter back too and no order number is skipped.
+  const previousState=JSON.parse(JSON.stringify(state));
   const order = {
     id:uid('ord'), orderNumber:nextOrderNumber(), date:enteredOrderDate, time:enteredOrderTime,
     enteredAt:new Date().toISOString(), entryType:(enteredOrderDate!==todayISO()?'Backdated':'POS'),
@@ -4737,8 +4792,6 @@ async function placeOrder(){
   orderSubmissionInProgress=true;
   const placeBtn=document.getElementById('placeOrderBtn');
   if(placeBtn){ placeBtn.disabled=true; placeBtn.textContent='Saving Order…'; }
-  const previousState=JSON.parse(JSON.stringify(state));
-  clearTimeout(serverSaveTimer);
   try{
     deductInventoryForOrder(order);
     if(isOwnerOrder) order.ownerCost=Number(order.cogs)||0;
@@ -4808,7 +4861,13 @@ async function deleteOrder(id){
   }
   const orderId = order.id;
   const orderNumber = order.orderNumber || ("Order "+orderId);
-  const ok = confirm(`Delete ${orderNumber} permanently?\n\nThis will remove it from Order History and restore any inventory deducted for this order. This cannot be undone.`);
+  const settledIn=(state.platformSettlements||[]).filter(r=>
+    (r.allocations && Object.prototype.hasOwnProperty.call(r.allocations,String(orderId))) ||
+    (r.orderIds||[]).map(String).includes(String(orderId)));
+  const settlementNote=settledIn.length
+    ? `\n\nThis order is part of ${settledIn.length} recorded Foodpanda payout${settledIn.length===1?'':'s'}. The payout record and the money received stay as they are; only this order's share is removed from it.`
+    : '';
+  const ok = confirm(`Delete ${orderNumber} permanently?\n\nThis will remove it from Order History and restore any inventory deducted for this order. This cannot be undone.${settlementNote}`);
   if(!ok) return;
 
   // Snapshot before changing anything so a failed database save can be rolled back.
@@ -4818,6 +4877,11 @@ async function deleteOrder(id){
 
   try{
     if(previousOrder.inventoryDeducted) restoreInventoryForOrder(previousOrder);
+    // Drop this order's share from any Foodpanda payout record that covered it.
+    settledIn.forEach(r=>{
+      if(r.allocations) delete r.allocations[String(orderId)];
+      if(Array.isArray(r.orderIds)) r.orderIds=r.orderIds.filter(x=>String(x)!==String(orderId));
+    });
     state.orders = (state.orders||[]).filter(o=>String(o.id)!==String(orderId));
     render();
 
@@ -4947,7 +5011,6 @@ function bindOrdersEvents(app){
   if(refreshBtn) refreshBtn.onclick=async()=>{
     refreshBtn.disabled=true;
     refreshBtn.textContent='Refreshing…';
-    clearTimeout(serverSaveTimer);
     const ok=await loadState();
     if(ok){ render(); toast('Order History refreshed from MySQL'); }
     else { refreshBtn.disabled=false; refreshBtn.textContent='↻ Refresh'; toast('Could not refresh orders. Check the database connection.'); }
@@ -5501,7 +5564,7 @@ function deletePurchase(id){
           ? UNIT_TO_BASE[p.unit]/UNIT_TO_BASE[ing.unit]
           : 1;
         const q = Number(p.qty||0)*f;
-        const unitCost = f ? Number(p.pricePerUnit||0)/f : Number(p.pricePerUnit||0);
+        const unitCost = f ? purchaseUnitPrice(p)/f : purchaseUnitPrice(p);
         totalQty += q;
         totalValue += q*unitCost;
       });
@@ -5516,7 +5579,7 @@ function deletePurchase(id){
         const f = UNIT_FAMILY[latest.unit]===UNIT_FAMILY[ing.unit]
           ? UNIT_TO_BASE[latest.unit]/UNIT_TO_BASE[ing.unit]
           : 1;
-        ing.lastCost = f ? Number(latest.pricePerUnit||0)/f : Number(latest.pricePerUnit||0);
+        ing.lastCost = f ? purchaseUnitPrice(latest)/f : purchaseUnitPrice(latest);
         ing.expiryDate = latest.expiryDate || "";
         if(latest.supplierId) ing.supplier = supplierName(latest.supplierId);
       }else{
@@ -5548,7 +5611,7 @@ function openPurchaseEditModal(purchase){
       bindPurchaseIngredientPicker(wrap, draft.ingredientId||"");
       wrap.querySelector('#pfQty').value=draft.qty||0;
       wrap.querySelector('#pfUnit').value=draft.unit||"g";
-      wrap.querySelector('#pfPrice').value=Number(draft.pricePerUnit||0).toFixed(2);
+      wrap.querySelector('#pfPrice').value=purchaseUnitPrice(draft).toFixed(2);
       wrap.querySelector('#pfTotal').value=Number(draft.total||0).toFixed(2);
       wrap.querySelector('#pfExpiry').value=draft.expiryDate||"";
       wrap.querySelector('#pfPayStatus').value=draft.paymentStatus||"Paid";
@@ -5588,7 +5651,7 @@ function openPurchaseEditModal(purchase){
         if(!oldIng){toast("Original ingredient no longer exists");return;}
         const oldFactor=UNIT_FAMILY[purchase.unit]===UNIT_FAMILY[oldIng.unit]?UNIT_TO_BASE[purchase.unit]/UNIT_TO_BASE[oldIng.unit]:1;
         const oldQty=Number(purchase.qty||0)*oldFactor;
-        const oldUnitCost=oldFactor?Number(purchase.pricePerUnit||0)/oldFactor:Number(purchase.pricePerUnit||0);
+        const oldUnitCost=oldFactor?purchaseUnitPrice(purchase)/oldFactor:purchaseUnitPrice(purchase);
         const oldValue=oldQty*oldUnitCost;
         const newFactor=UNIT_FAMILY[unit]===UNIT_FAMILY[newIng.unit]?UNIT_TO_BASE[unit]/UNIT_TO_BASE[newIng.unit]:1;
         const newQty=qty*newFactor;
@@ -6056,7 +6119,7 @@ function bindSettingsEvents(app){
     const refreshHistoryOnReturn=async()=>{
       if(view.nav!=='orders' || historyRefreshBusy || orderSubmissionInProgress) return;
       historyRefreshBusy=true;
-      try{ clearTimeout(serverSaveTimer); const refreshed=await loadState(); if(refreshed && view.nav==='orders') render(); }
+      try{ const refreshed=await loadState(); if(refreshed && view.nav==='orders') render(); }
       finally{ historyRefreshBusy=false; }
     };
     window.addEventListener('focus',refreshHistoryOnReturn);
