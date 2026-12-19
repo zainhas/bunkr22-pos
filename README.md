@@ -38,6 +38,12 @@ the complete document back with `?action=save_state` after every change.
 The other tables in `db/schema.sql` are read only once, to seed `app_state`
 when it is empty. The app never reads or writes them after that.
 
+Writes (`save_state`, `reset_state`) must be a POST with
+`Content-Type: application/json` from the app's own page; anything else gets
+`403`. This stops another website from wiping or overwriting the data through
+a logged-in browser. Saves run one at a time, in order, and the page flushes any
+unsaved change before it reloads data from MySQL.
+
 ## Project layout
 
 ```
