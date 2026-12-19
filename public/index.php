@@ -1,57 +1,20 @@
 <?php
 declare(strict_types=1);
 
-// XAMPP defaults are retained for local testing. Railway can supply DB_*,
-// MYSQL* or DATABASE_URL variables without changing this file.
-$databaseUrl = trim((string)(getenv('DATABASE_URL') ?: ''));
-$dbUrl = $databaseUrl !== '' ? (parse_url($databaseUrl) ?: []) : [];
-$urlDatabase = trim(ltrim((string)($dbUrl['path'] ?? ''), '/'));
-$configuredDatabase = trim((string)(getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: $urlDatabase));
-// Always fall back to the original XAMPP database if no non-empty name is configured.
-if ($configuredDatabase === '') $configuredDatabase = 'bunkr22_pos';
-define('DB_HOST', (string)(getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($dbUrl['host'] ?? '127.0.0.1')));
-define('DB_PORT', (string)(getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($dbUrl['port'] ?? '3306')));
-define('DB_NAME', $configuredDatabase);
-define('DB_USER', (string)(getenv('DB_USER') ?: getenv('MYSQLUSER') ?: (isset($dbUrl['user']) ? rawurldecode($dbUrl['user']) : 'root')));
-define('DB_PASS', (string)(getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: (isset($dbUrl['pass']) ? rawurldecode($dbUrl['pass']) : '')));
-
-// Temporary password gate until Clerk is added. Only active when both
-// BASIC_AUTH_USER and BASIC_AUTH_PASSWORD are set; locally it does nothing.
-(function (): void {
-    $user = (string)(getenv('BASIC_AUTH_USER') ?: '');
-    $pass = (string)(getenv('BASIC_AUTH_PASSWORD') ?: '');
-    if ($user === '' || $pass === '') return;
-    $givenUser = (string)($_SERVER['PHP_AUTH_USER'] ?? '');
-    $givenPass = (string)($_SERVER['PHP_AUTH_PW'] ?? '');
-    if (hash_equals($user, $givenUser) && hash_equals($pass, $givenPass)) return;
-    header('WWW-Authenticate: Basic realm="Bunkr22 POS", charset="UTF-8"');
-    http_response_code(401);
-    echo 'Authentication required.';
-    exit;
-})();
+const DB_HOST = '127.0.0.1';
+const DB_NAME = 'bunkr22_pos';
+const DB_USER = 'root';
+const DB_PASS = '';
 
 function db(): PDO {
     static $pdo = null;
     if ($pdo instanceof PDO) return $pdo;
-    $pdo = new PDO('mysql:host='.DB_HOST.';port='.DB_PORT.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
+    $pdo = new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
     return $pdo;
-}
-
-// Create the tables on first run against an empty database (e.g. a new
-// Railway MySQL). Does nothing when app_state already exists.
-function ensure_schema(PDO $pdo): void {
-    try { $pdo->query("SELECT 1 FROM app_state LIMIT 1"); return; }
-    catch (PDOException $e) { if ((string)$e->getCode() !== '42S02') throw $e; }
-    $file = __DIR__.'/../db/schema.sql';
-    if (!is_file($file)) throw new RuntimeException('Database tables are missing and db/schema.sql was not found.');
-    $sql = preg_replace('/^\s*--.*$/m', '', (string)file_get_contents($file));
-    foreach (explode(';', (string)$sql) as $statement) {
-        if (trim($statement) !== '') $pdo->exec($statement);
-    }
 }
 
 function json_response(bool $ok, $state = null, string $error = ''): never {
@@ -114,7 +77,7 @@ $action=$_GET['action']??'';
 if($action!==''){
     try{
         $pdo=db();
-        ensure_schema($pdo);
+        $pdo->query("SELECT 1 FROM app_state LIMIT 1");
         if($action==='health') json_response(true,['php'=>PHP_VERSION,'database'=>DB_NAME,'connected'=>true]);
         if($action==='state'){
             $r=$pdo->query("SELECT state_json FROM app_state WHERE state_key='main' LIMIT 1")->fetch();
@@ -144,7 +107,6 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='reset_state'){
-            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
             $pdo->exec("DELETE FROM app_state WHERE state_key='main'"); json_response(true,null);
         }
         throw new RuntimeException('Unknown API action.');
@@ -273,7 +235,8 @@ input,select,textarea{font-family:inherit;}
 .topbar-right{gap:9px;}
 .bluetooth-status{padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:#101014;color:var(--text-dim);font-size:12px;}
 .bluetooth-status strong{color:var(--text);}
-body.device-mobile #app{display:block;min-width:0;width:100%;}
+@media(max-width:760px){
+ body.device-mobile #app{display:block;min-width:0;width:100%;}
  body.device-mobile .sidebar{position:relative;top:auto;width:100%;height:auto;max-height:none;overflow:visible;border-right:0;border-bottom:1px solid var(--border);}
  body.device-mobile .brand{padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;}
  body.device-mobile .brand-sub{display:none;}
@@ -299,6 +262,7 @@ body.device-mobile #app{display:block;min-width:0;width:100%;}
  body.device-mobile .field-row{flex-wrap:wrap;}
  body.device-mobile .field-row>.field{min-width:100%;}
  body.device-mobile .device-view-switch button{padding:6px 7px;}
+}
 @media(max-width:760px){body.device-desktop{min-width:1050px;overflow-x:auto;}body.device-desktop #app{min-width:1050px;}}
 
 
@@ -491,16 +455,207 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
 
 .owner-order-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:var(--accent-glow);color:var(--accent);border:1px solid rgba(216,255,79,.28);font-size:10px;font-weight:800;}
 
-.crm-toolbar{display:grid;grid-template-columns:minmax(220px,1fr) 190px auto;gap:10px;align-items:end;width:100%;}
-.crm-profile-head{display:flex;align-items:center;gap:13px;}
-.crm-avatar{width:46px;height:46px;border-radius:13px;background:var(--ember-glow);border:1px solid rgba(255,106,42,.3);display:grid;place-items:center;color:#ff9568;font-size:18px;font-weight:900;}
-.crm-kpi{font-size:11px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.6px;}
-.crm-kpi-value{font-size:21px;font-weight:850;margin-top:4px;}
-.crm-segment{display:inline-flex;padding:3px 8px;border-radius:99px;font-size:10px;font-weight:800;background:#24242b;color:var(--text-dim);border:1px solid var(--border);}
-.crm-segment.vip{color:var(--accent);border-color:rgba(216,255,79,.3);background:var(--accent-glow);}
-.crm-segment.new{color:#8cc6f0;border-color:rgba(90,160,230,.3);background:rgba(90,160,230,.1);}
-.crm-segment.inactive{color:var(--warn);border-color:rgba(242,193,78,.3);background:var(--warn-glow);}
-@media(max-width:760px){.crm-toolbar{grid-template-columns:1fr;}}
+/* ---------- Dedicated touch-first mobile layout ---------- */
+body.device-mobile{font-size:16px;line-height:1.5;}
+body.device-mobile #app{display:flex;flex-direction:column;width:100%;min-width:0;min-height:100vh;}
+body.device-mobile .sidebar{position:relative;top:auto;width:100%;height:auto;max-height:none;flex:0 0 auto;overflow:visible;border-right:0;border-bottom:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,.18);}
+body.device-mobile .brand{padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+body.device-mobile .brand-mark{font-size:23px;}
+body.device-mobile .brand-sub{display:none;}
+body.device-mobile .shift-status{margin:0 0 0 auto;font-size:11px;}
+body.device-mobile .shift-actions{margin:0;gap:5px;}
+body.device-mobile .shift-actions .btn{min-height:40px;padding:8px 10px;font-size:11px;}
+body.device-mobile .nav{padding:8px 10px;display:flex;flex-direction:row;flex:0 0 auto;gap:7px;overflow-x:auto;overflow-y:hidden;white-space:nowrap;scrollbar-width:thin;-webkit-overflow-scrolling:touch;}
+body.device-mobile .nav-group-label{display:none;}
+body.device-mobile .nav-item{width:auto;min-width:max-content;flex:0 0 auto;padding:11px 13px;font-size:13px;border-radius:9px;}
+body.device-mobile .nav-item svg{width:17px;height:17px;flex-basis:17px;}
+body.device-mobile .nav-item:hover{transform:none;}
+body.device-mobile .side-foot{display:none;}
+body.device-mobile .main{width:100%;min-width:0;}
+body.device-mobile .topbar{position:relative;top:auto;padding:13px 14px;align-items:flex-start;gap:12px;flex-wrap:wrap;}
+body.device-mobile .topbar-title{font-size:20px;line-height:1.2;}
+body.device-mobile .topbar-sub{font-size:12px;}
+body.device-mobile .topbar-right{width:100%;display:flex;align-items:center;justify-content:flex-start;gap:8px;flex-wrap:wrap;}
+body.device-mobile .clock{text-align:left;font-size:11px;min-width:100%;}
+body.device-mobile .device-view-switch{max-width:100%;}
+body.device-mobile .device-view-switch button{padding:9px 12px;font-size:11px;}
+body.device-mobile .topbar-right>.btn{min-height:42px;padding:10px 12px;font-size:12px;}
+body.device-mobile .content{width:100%;min-width:0;padding:16px 12px 44px;}
+body.device-mobile .grid{gap:10px;}
+body.device-mobile .g4,body.device-mobile .g3{grid-template-columns:repeat(2,minmax(0,1fr));}
+body.device-mobile .g2{grid-template-columns:1fr;}
+body.device-mobile .card,body.device-mobile .stat-card{padding:14px;border-radius:12px;min-width:0;}
+body.device-mobile .stat-card .label{font-size:11px;line-height:1.35;}
+body.device-mobile .stat-card .value{font-size:clamp(20px,5vw,27px);overflow-wrap:anywhere;}
+body.device-mobile .stat-card .value.small{font-size:19px;}
+body.device-mobile .stat-card .sub{font-size:11px;}
+body.device-mobile .section-title{font-size:18px;margin:22px 0 11px;gap:8px;flex-wrap:wrap;}
+body.device-mobile .panel{border-radius:12px;min-width:0;}
+body.device-mobile .panel-head{padding:13px 12px;align-items:flex-start;gap:10px;}
+body.device-mobile .panel-head h3{font-size:15px;}
+body.device-mobile .panel-body{padding:13px 12px;}
+body.device-mobile .tbl-wrap{display:block;width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;}
+body.device-mobile table{width:max-content;min-width:100%;font-size:13px;}
+body.device-mobile thead th{font-size:11px;padding:11px 10px;}
+body.device-mobile tbody td{font-size:13px;padding:11px 10px;}
+body.device-mobile .btn{min-height:40px;padding:9px 12px;font-size:13px;}
+body.device-mobile .btn.sm{min-height:36px;padding:7px 10px;font-size:12px;}
+body.device-mobile .btn-row{gap:8px;}
+body.device-mobile input:not([type=checkbox]):not([type=radio]):not([type=file]),body.device-mobile select,body.device-mobile textarea{min-height:44px;font-size:16px;padding:10px 11px;}
+body.device-mobile label{font-size:11px;margin-bottom:6px;}
+body.device-mobile .field{min-width:0;margin-bottom:14px;}
+body.device-mobile .field-row{display:flex;flex-direction:column;gap:0;}
+body.device-mobile .field-row>.field{width:100%;min-width:0;}
+body.device-mobile .tabs{overflow-x:auto;flex-wrap:nowrap;white-space:nowrap;-webkit-overflow-scrolling:touch;}
+body.device-mobile .tab{flex:0 0 auto;padding:11px 13px;font-size:13px;}
+body.device-mobile .pos-wrap{grid-template-columns:minmax(0,1fr);gap:13px;}
+body.device-mobile .menu-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}
+body.device-mobile .menu-tile{min-height:112px;padding:13px;}
+body.device-mobile .menu-tile .mt-name{font-size:14px;}
+body.device-mobile .menu-tile .mt-price{font-size:14px;}
+body.device-mobile .ticket{position:relative;top:auto;}
+body.device-mobile .ticket-lines{max-height:42vh;}
+body.device-mobile .qty-ctrl button{width:34px;height:34px;font-size:17px;}
+body.device-mobile .qty-ctrl span{font-size:14px;width:22px;}
+body.device-mobile .modal-backdrop{padding:8px;align-items:flex-end;}
+body.device-mobile .modal,body.device-mobile .modal.wide{width:100%;max-width:none;max-height:94dvh;border-radius:15px 15px 8px 8px;}
+body.device-mobile .modal-head{padding:14px 15px;}
+body.device-mobile .modal-head h3{font-size:17px;}
+body.device-mobile .modal-body{padding:15px;max-height:calc(94dvh - 125px);}
+body.device-mobile .modal-foot{padding:12px 15px;flex-wrap:wrap;}
+body.device-mobile .modal-foot .btn{flex:1 1 auto;justify-content:center;}
+body.device-mobile .toast-wrap{left:12px;right:12px;bottom:12px;}
+body.device-mobile .toast{font-size:13px;}
+@media(max-width:760px){
+ body.device-mobile .content{padding-left:10px;padding-right:10px;}
+ body.device-mobile .g4,body.device-mobile .g3{grid-template-columns:repeat(2,minmax(0,1fr));}
+ body.device-mobile .inventory-toolbar{grid-template-columns:minmax(0,1fr);gap:10px;}
+ body.device-mobile .inventory-toolbar-title{min-height:0;}
+ body.device-mobile .inventory-toolbar-controls{grid-template-columns:minmax(0,1fr);}
+ body.device-mobile .inventory-toolbar-actions{grid-column:1;flex-wrap:wrap;}
+ body.device-mobile .inventory-toolbar-actions .btn{flex:1 1 130px;}
+ body.device-mobile .recipe-row{grid-template-columns:minmax(0,1fr);gap:6px;}
+ body.device-mobile .receipt-preview-shell{padding:10px;}
+}
+@media(max-width:380px){
+ body.device-mobile .g4,body.device-mobile .g3{grid-template-columns:minmax(0,1fr);}
+ body.device-mobile .menu-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+ body.device-mobile .brand{gap:7px;}
+ body.device-mobile .shift-status{font-size:10px;}
+}
+
+
+/* ---------- Mobile rebuild layer: layout hardening ---------- */
+  html, body { width:100%; max-width:100%; overflow-x:hidden; }
+  body.device-mobile { overflow-x:hidden; }
+  body.device-mobile #app,
+  body.device-mobile .main,
+  body.device-mobile .content { width:100%; max-width:100%; min-width:0; }
+  body.device-mobile #app { display:flex; flex-direction:column; }
+  body.device-mobile .sidebar {
+    width:100%; min-width:0; max-width:100%; height:auto; max-height:none;
+    position:relative; overflow-x:hidden; overflow-y:visible; flex:0 0 auto;
+  }
+  body.device-mobile .brand {
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"logo shift" "actions actions";
+    align-items:center; gap:9px 12px; padding:12px;
+  }
+  body.device-mobile .brand-mark { grid-area:logo; min-width:0; }
+  body.device-mobile .shift-status { grid-area:shift; margin:0; white-space:nowrap; }
+  body.device-mobile .shift-actions { grid-area:actions; display:grid; grid-template-columns:1fr 1fr; width:100%; }
+  body.device-mobile .shift-actions .btn { min-height:42px; }
+  body.device-mobile .nav {
+    display:flex; flex-flow:row nowrap; align-items:stretch;
+    width:100%; min-width:0; padding:8px 10px;
+    overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain;
+    -webkit-overflow-scrolling:touch; scrollbar-width:thin;
+  }
+  body.device-mobile .nav-item { min-height:44px; flex:0 0 auto; max-width:none; }
+  body.device-mobile .nav-item span:not(.nav-badge) { white-space:nowrap; }
+  body.device-mobile .main { min-width:0; }
+  body.device-mobile .topbar {
+    position:relative; display:flex; flex-direction:column; align-items:stretch;
+    gap:10px; padding:13px 12px; min-width:0;
+  }
+  body.device-mobile .topbar > div:first-child { min-width:0; }
+  body.device-mobile .topbar-title { font-size:20px; overflow-wrap:anywhere; }
+  body.device-mobile .topbar-sub { font-size:12px; line-height:1.4; }
+  body.device-mobile .topbar-right {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+    align-items:stretch; justify-content:stretch; gap:7px; width:100%; min-width:0;
+  }
+  body.device-mobile .topbar-right .clock { grid-column:1 / -1; min-width:0; }
+  body.device-mobile .topbar-right .device-view-switch { grid-column:1 / -1; width:max-content; max-width:100%; }
+  body.device-mobile .topbar-right > .btn { width:100%; min-width:0; min-height:42px; justify-content:center; }
+  body.device-mobile .content { padding:13px 10px calc(28px + env(safe-area-inset-bottom)); }
+  body.device-mobile .content > *,
+  body.device-mobile .grid > *,
+  body.device-mobile .panel,
+  body.device-mobile .card,
+  body.device-mobile .stat-card { min-width:0; max-width:100%; }
+  body.device-mobile .g4,
+  body.device-mobile .g3 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  body.device-mobile .g2 { grid-template-columns:minmax(0,1fr); }
+  body.device-mobile .section-title { align-items:flex-start; }
+  body.device-mobile .section-title .hint { max-width:100%; }
+  body.device-mobile .panel-head { align-items:flex-start; }
+  body.device-mobile .panel-head > * { min-width:0; max-width:100%; }
+  body.device-mobile .panel-head .btn-row { display:flex; flex-wrap:wrap; width:100%; }
+  body.device-mobile .btn-row > .btn { flex:1 1 auto; justify-content:center; }
+  body.device-mobile .tbl-wrap {
+    display:block; width:100%; max-width:100%; overflow-x:auto;
+    overflow-y:hidden; overscroll-behavior-x:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  body.device-mobile .tbl-wrap table { width:max-content; min-width:100%; }
+  /* Some settings/report tables are not wrapped in .tbl-wrap; keep those scrollable too. */
+  body.device-mobile table { display:block; width:100%; max-width:100%; overflow-x:auto; }
+  body.device-mobile table thead,
+  body.device-mobile table tbody { width:max-content; min-width:100%; }
+  body.device-mobile .field-row { display:flex; flex-direction:column; gap:0; }
+  body.device-mobile .field-row > .field { width:100%; min-width:0; }
+  body.device-mobile .recipe-row { grid-template-columns:minmax(0,1fr); }
+  body.device-mobile .modal-backdrop {
+    align-items:flex-end; justify-content:center;
+    padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));
+  }
+  body.device-mobile .modal,
+  body.device-mobile .modal.wide {
+    width:100%; max-width:none; max-height:94dvh;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  body.device-mobile .modal-head,
+  body.device-mobile .modal-foot { flex:0 0 auto; }
+  body.device-mobile .modal-body {
+    flex:1 1 auto; min-height:0; max-height:none;
+    overflow-y:auto; overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  body.device-mobile .modal-foot { padding-bottom:max(12px, env(safe-area-inset-bottom)); }
+  body.device-mobile .toast-wrap {
+    left:10px; right:10px; bottom:max(10px, env(safe-area-inset-bottom));
+  }
+  body.device-mobile .receipt-preview-shell { max-width:100%; }
+  body.device-mobile img, body.device-mobile canvas, body.device-mobile svg { max-width:100%; }
+  body.device-mobile pre, body.device-mobile code { overflow-wrap:anywhere; }
+@media (max-width: 420px) {
+  body.device-mobile .content { padding-left:8px; padding-right:8px; }
+  body.device-mobile .g4,
+  body.device-mobile .g3 { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  body.device-mobile .stat-card { padding:11px; }
+  body.device-mobile .stat-card .value { font-size:clamp(18px,5.4vw,24px); letter-spacing:-.5px; }
+  body.device-mobile .menu-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  body.device-mobile .menu-tile { min-width:0; padding:10px; }
+  body.device-mobile .topbar-right { gap:6px; }
+  body.device-mobile .device-view-switch button { padding:8px 9px; }
+}
+@media (max-width: 350px) {
+  body.device-mobile .g4,
+  body.device-mobile .g3 { grid-template-columns:minmax(0,1fr); }
+  body.device-mobile .brand-mark { font-size:20px; }
+  body.device-mobile .topbar-title { font-size:18px; }
+}
 
 </style>
 </head>
@@ -559,9 +714,14 @@ function orderSequenceValue(order){
 }
 // Assign after-midnight orders to the previous restaurant business date.
 function businessDateForRecord(record){
- const date=String(record?.date||''), time=String(record?.time||'00:00').slice(0,5), start=String(state?.settings?.businessDayStart||'17:00');
- if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time)) return date;
- if(time<start){const d=new Date(date+'T00:00:00');d.setDate(d.getDate()-1);return localISODate(d);}
+ const date=String(record?.date||''), raw=String(record?.time||'00:00').trim(), start=String(state?.settings?.businessDayStart||'17:00');
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+ const match=raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+ if(!match) return date;
+ let hour=Number(match[1]); const minute=Number(match[2]); const meridiem=(match[3]||'').toUpperCase();
+ if(meridiem){hour=hour%12;if(meridiem==='PM')hour+=12;}
+ const time=String(hour).padStart(2,'0')+':'+String(minute).padStart(2,'0');
+ if(time<start){const d=new Date(date+'T12:00:00');d.setDate(d.getDate()-1);return localISODate(d);}
  return date;
 }
 function currentBusinessDate(){const d=new Date();if(localTimeInputValue()<String(state?.settings?.businessDayStart||'17:00'))d.setDate(d.getDate()-1);return localISODate(d);}
@@ -665,10 +825,9 @@ function migrateState(){
   });
   if(!state.menuCategories.length) state.menuCategories=["Uncategorized"];
   if(!state.menuCategories.includes("DEALS")) state.menuCategories.push("DEALS");
-  state.customers ||= []; state.orders ||= []; state.platformSettlements ||= []; state.credits ||= []; state.purchases ||= []; state.expenses ||= []; state.moneyMovements ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
+  state.orders ||= []; state.platformSettlements ||= []; state.credits ||= []; state.purchases ||= []; state.expenses ||= []; state.moneyMovements ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
   // Owner orders are identified on each order; old orders remain normal sales.
   state.orders.forEach(o=>{ if(o.ownerName==null) o.ownerName=""; if(o.ownerCost==null) o.ownerCost=Number(o.cogs)||0; if(o.status!=="Cancelled") o.status="Accepted"; });
-  syncCustomersFromOrders();
   rebuildInventoryCostsFromPurchases();
   state.settings ||= {};
   const s=state.settings;
@@ -748,8 +907,6 @@ function resetCurrentPage(){
     view.dashboardCustom={from:null,to:null};
   }else if(view.nav==="orders"){
     view.ordersFilter={};
-  }else if(view.nav==="crm"){
-    view.crmSearch=""; view.crmSegment="All";
   }else if(view.nav==="ownerOrders"){
     view.ownerFilter="All";
   }else if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow"){
@@ -758,7 +915,7 @@ function resetCurrentPage(){
     view.plRange="today";
     view.plCustom={from:null,to:null};
   }else if(view.nav==="reports"){
-    view.reportRange="today";
+    view.repRange="today"; view.repCustom={from:null,to:null};
   }else if(view.nav==="inventory"){
     view.invSort="name";
   }else if(view.nav==="menu"){
@@ -934,14 +1091,65 @@ function calcOrderTotals(cart, opts){
 
 /* ---------------- date range helpers ---------------- */
 function inRange(dateStr, range, custom){
-  const d = new Date(dateStr+"T00:00:00");
-  const today = new Date(todayISO()+"T00:00:00");
-  if(range==="today") return dateStr===todayISO();
-  if(range==="yesterday"){ const y=new Date(today); y.setDate(y.getDate()-1); return dateStr===y.toISOString().slice(0,10); }
-  if(range==="week"){ const w=new Date(today); w.setDate(w.getDate()-7); return d>=w && d<=today; }
-  if(range==="month"){ const m=new Date(today); m.setMonth(m.getMonth()-1); return d>=m && d<=today; }
-  if(range==="custom"){ if(!custom.from||!custom.to) return true; return dateStr>=custom.from && dateStr<=custom.to; }
+  const d=String(dateStr||'');
+  const today=todayISO();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  if(range==="today") return d===today;
+  if(range==="yesterday"){
+    const y=new Date(today+"T12:00:00"); y.setDate(y.getDate()-1);
+    return d===localISODate(y);
+  }
+  if(range==="week"){
+    const t=new Date(today+"T12:00:00");
+    const monday=new Date(t); monday.setDate(t.getDate()-((t.getDay()+6)%7));
+    return d>=localISODate(monday) && d<=today;
+  }
+  if(range==="month") return d>=today.slice(0,7)+"-01" && d<=today;
+  if(range==="custom") return (!custom?.from || d>=custom.from) && (!custom?.to || d<=custom.to);
   return true;
+}
+// Order reports follow the restaurant's configured business-day boundary (for example 5 PM to 6 AM).
+function inOrderRange(order, range, custom){
+  const d=businessDateForRecord(order), today=currentBusinessDate();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  if(range==="today") return d===today;
+  if(range==="yesterday"){const y=new Date(today+"T12:00:00");y.setDate(y.getDate()-1);return d===localISODate(y);}
+  if(range==="week"){const t=new Date(today+"T12:00:00");t.setDate(t.getDate()-((t.getDay()+6)%7));return d>=localISODate(t)&&d<=today;}
+  if(range==="month") return d>=today.slice(0,7)+"-01"&&d<=today;
+  if(range==="custom") return (!custom?.from||d>=custom.from)&&(!custom?.to||d<=custom.to);
+  return true;
+}
+function inBusinessDateRange(dateStr,range,custom){
+  const d=String(dateStr||''),today=currentBusinessDate();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  if(range==="today") return d===today;
+  if(range==="yesterday"){const y=new Date(today+"T12:00:00");y.setDate(y.getDate()-1);return d===localISODate(y);}
+  if(range==="week"){const t=new Date(today+"T12:00:00");t.setDate(t.getDate()-((t.getDay()+6)%7));return d>=localISODate(t)&&d<=today;}
+  if(range==="month") return d>=today.slice(0,7)+"-01"&&d<=today;
+  if(range==="custom") return (!custom?.from||d>=custom.from)&&(!custom?.to||d<=custom.to);
+  return true;
+}
+function financialPeriodOrders(range, custom){
+  return (state.orders||[]).filter(o=>o.status!=="Cancelled" && !o.ownerName && o.orderType!=="PR" && inOrderRange(o,range,custom));
+}
+function financialPeriodExtras(range, custom){
+  const expenses=(state.expenses||[]).filter(e=>inBusinessDateRange(e.date,range,custom));
+  const waste=(state.waste||[]).filter(w=>inBusinessDateRange(w.date,range,custom));
+  const preparedCancellations=(state.orders||[]).filter(o=>o.status==="Cancelled" && o.cancellationType==="prepared" && !o.ownerName && inOrderRange(o,range,custom));
+  return {expenses,waste,preparedCancellations,
+    expenseTotal:expenses.reduce((s,e)=>s+Number(e.amount||0),0),
+    wasteTotal:waste.reduce((s,w)=>s+Number(w.cost||0),0),
+    cancellationLoss:preparedCancellations.reduce((s,o)=>s+Math.max(0,Number(o.cancellationCost ?? o.cogs ?? 0)),0)};
+}
+function calculateProfitSummary(orders, extras){
+  const grossSales=orders.reduce((s,o)=>s+Number(o.subtotal||0),0);
+  const discounts=orders.reduce((s,o)=>s+Number(o.discountAmount||0),0);
+  const netSales=Math.max(0,grossSales-discounts);
+  const cogs=orders.reduce((s,o)=>s+Number(o.cogs||0),0);
+  const commission=orders.reduce((s,o)=>s+Number(o.commission||0),0);
+  const grossProfit=netSales-cogs;
+  const netProfit=grossProfit-commission-(extras.expenseTotal||0)-(extras.wasteTotal||0)-(extras.cancellationLoss||0);
+  return {grossSales,discounts,netSales,cogs,commission,grossProfit,expenses:extras.expenseTotal||0,waste:extras.wasteTotal||0,cancellationLoss:extras.cancellationLoss||0,netProfit};
 }
 
 /* ==================================================================
@@ -1013,6 +1221,8 @@ function render(){
   if(!app || !state) return;
   const oldSidebar = app.querySelector('.sidebar');
   const sidebarScrollTop = oldSidebar ? oldSidebar.scrollTop : 0;
+  const oldNav = app.querySelector('.nav');
+  const navScrollLeft = oldNav ? oldNav.scrollLeft : 0;
   const pageScrollTop = window.scrollY || document.documentElement.scrollTop || 0;
   try{
     const html = `
@@ -1025,6 +1235,8 @@ function render(){
     app.innerHTML = html;
     const newSidebar = app.querySelector('.sidebar');
     if(newSidebar) newSidebar.scrollTop = sidebarScrollTop;
+    const newNav = app.querySelector('.nav');
+    if(newNav) newNav.scrollLeft = navScrollLeft;
     window.scrollTo(0, pageScrollTop);
     bindGlobalEvents();
     if(view.modal) renderModal();
@@ -1037,7 +1249,6 @@ function render(){
 function svgIcon(name){
   const icons = {
     dashboard:'<path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z" fill="none" stroke="currentColor" stroke-width="1.6"/>',
-    customers:'<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 20c.4-3.2 2.4-5 6-5s5.6 1.8 6 5M16 5.2a3.1 3.1 0 0 1 0 5.8M17 15c2.3.4 3.6 2 4 5" fill="none" stroke="currentColor" stroke-width="1.6"/>',
     pos:'<rect x="3" y="4" width="18" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 20h8M12 17v3" stroke="currentColor" stroke-width="1.6"/>',
     kot:'<path d="M6 2h9l3 3v17H6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 9h6M9 12h6M9 15h4" stroke="currentColor" stroke-width="1.4"/>',
     menu:'<path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.6"/>',
@@ -1065,7 +1276,6 @@ function sidebarHTML(){
     {k:"dashboard",label:"Dashboard",icon:"dashboard"},
     {k:"pos",label:"New Order / POS",icon:"pos"},
     {k:"orders",label:"Order History",icon:"orders",badge:pendingCount},
-    {k:"crm",label:"Customer CRM",icon:"customers"},
     {k:"ownerOrders",label:"Owner Orders",icon:"orders"},
     {k:"settlements",label:"Foodpanda Settlement",icon:"pl"},
     {k:"moneyFlow",label:"Money Flow",icon:"pl"},
@@ -1114,7 +1324,6 @@ function topbarHTML(){
     dashboard:["Dashboard","Live snapshot of today's operation"],
     pos:["New Order","Build an order and send it to the kitchen"],
     orders:["Order History","Every order, searchable and reprintable"],
-    crm:["Customer CRM","Customer profiles, loyalty, order history and spending insights"],
     ownerOrders:["Owner Orders","Free owner orders and their actual food cost"],
     settlements:["Foodpanda Settlement","Record only Foodpanda payouts received"],
     moneyFlow:["Money Flow","Track cash and bank receipts, spending, transfers and balances together"],
@@ -1156,7 +1365,6 @@ function viewHTML(){
     case "dashboard": return renderDashboard();
     case "pos": return renderPOS();
     case "orders": return renderOrders();
-    case "crm": return renderCRM();
     case "ownerOrders": return renderOwnerOrders();
     case "settlements": return renderPlatformSettlements();
     case "moneyFlow":
@@ -1194,7 +1402,7 @@ function renderCredits(){
  const due=accounts.reduce((a,c)=>a+c.balance,0),paid=accounts.reduce((a,c)=>a+c.paid,0);
  return `<div class="grid g3" style="margin-bottom:16px"><div class="stat-card accent"><div class="label">Total Outstanding</div><div class="value">${fmtMoney(due)}</div></div><div class="stat-card ok"><div class="label">Total Payments Collected</div><div class="value">${fmtMoney(paid)}</div></div><div class="stat-card"><div class="label">Separate Customer Accounts</div><div class="value">${accounts.length}</div></div></div>
  <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Customer Accounts</h3><span class="foot-note">Each person has an independent running account.</span></div><div class="tbl-wrap"><table><thead><tr><th>Account / Person</th><th class="num">Total Credit</th><th class="num">Payments</th><th class="num">Remaining Balance</th><th>Transactions</th><th></th></tr></thead><tbody>
- ${accounts.map(a=>`<tr style="${selected===a.key?'background:rgba(255,106,42,.08)':''}"><td><b>${esc(a.name)}</b><div class="foot-note">${esc(a.phone||'')}</div></td><td class="num">${fmtMoney(a.total)}</td><td class="num">${fmtMoney(a.paid)}</td><td class="num"><b>${fmtMoney(a.balance)}</b></td><td class="num">${a.records.length}</td><td><button class="btn sm ${selected===a.key?'primary':'ghost'}" data-credit-account="${esc(a.key)}">${selected===a.key?'Opened':'Open Account'}</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No customer accounts yet.</td></tr>'}
+ ${accounts.map(a=>`<tr style="${selected===a.key?'background:rgba(255,106,42,.08)':''}"><td><b>${esc(a.name)}</b><div class="foot-note">${esc(a.phone||'')}</div></td><td class="num">${fmtMoney(a.total)}</td><td class="num">${fmtMoney(a.paid)}</td><td class="num"><b>${fmtMoney(a.balance)}</b></td><td class="num">${a.records.length}</td><td><div class="btn-row" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap;"><button class="btn sm ${selected===a.key?'primary':'ghost'}" data-credit-account="${esc(a.key)}">${selected===a.key?'Opened':'Open Account'}</button><button class="btn sm danger" type="button" data-delete-credit-account="${esc(a.key)}" title="Delete this customer account and its credit history">Delete</button></div></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No customer accounts yet.</td></tr>'}
  </tbody></table></div></div>
  <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Add Credit Record</h3><span class="foot-note">POS orders paid by Credit are added automatically.</span></div><div class="panel-body"><div class="form-grid">
  <div class="field"><label>Customer / Account</label><input id="creditName" placeholder="Customer or company"></div><div class="field"><label>Phone</label><input id="creditPhone" placeholder="Optional"></div>
@@ -1208,6 +1416,18 @@ function renderCredits(){
 function bindCreditEvents(app){
  const add=document.getElementById('addCreditBtn');if(add)add.onclick=()=>{const name=String(document.getElementById('creditName')?.value||'').trim(),amount=Number(document.getElementById('creditAmount')?.value||0);if(!name||amount<=0){toast('Enter a customer name and valid amount.');return;}mutate(()=>{state.credits||=[];state.credits.unshift({id:uid('credit'),name,phone:document.getElementById('creditPhone')?.value||'',reference:document.getElementById('creditNote')?.value||'',createdDate:document.getElementById('creditDate')?.value||todayISO(),amount,paid:0,balance:amount,payments:[]});view.creditAccountFilter=creditAccountKey(state.credits[0]);});toast('Credit saved');};
  app.querySelectorAll('[data-credit-account]').forEach(btn=>btn.onclick=()=>{view.creditAccountFilter=btn.dataset.creditAccount;render();});
+ app.querySelectorAll('[data-delete-credit-account]').forEach(btn=>btn.onclick=()=>{
+   const key=btn.dataset.deleteCreditAccount;
+   const account=creditAccounts().find(a=>a.key===key);
+   if(!account)return;
+   const message=`Permanently delete the credit account for ${account.name}${account.phone?' ('+account.phone+')':''}?\n\nThis will delete ${account.records.length} credit record(s), including payment history, and remove the account's outstanding balance of ${fmtMoney(account.balance)} from the Credit section. This cannot be undone.\n\nThe original POS orders will NOT be deleted.`;
+   if(!confirm(message))return;
+   mutate(()=>{
+     state.credits=(state.credits||[]).filter(c=>creditAccountKey(c)!==key);
+     if(view.creditAccountFilter===key)view.creditAccountFilter='';
+   });
+   toast('Credit account and its ledger history deleted');
+ });
  const accountPay=document.getElementById('receiveCreditAccountPayment');if(accountPay)accountPay.onclick=()=>{const key=view.creditAccountFilter,amount=Number(document.getElementById('creditAccountPaymentAmount')?.value||0),account=creditAccounts().find(a=>a.key===key);if(!account||amount<=0||amount>account.balance+0.0001){toast('Enter a valid payment not greater than this account balance.');return;}mutate(()=>{let remaining=amount;const entries=[...account.records].filter(c=>Number(c.balance)>0).sort((a,b)=>(a.createdDate||'').localeCompare(b.createdDate||'')||(a.createdTime||'').localeCompare(b.createdTime||''));entries.forEach(c=>{if(remaining<=0)return;const applied=Math.min(Number(c.balance)||0,remaining);c.paid=Number(c.paid||0)+applied;c.balance=Math.max(0,Number(c.amount||0)-c.paid);c.payments||=[];c.payments.unshift({id:uid('cpay'),date:todayISO(),amount:applied,accountPayment:true,receivingAccount:document.getElementById('creditAccountPaymentAccount')?.value||'Cash'});remaining-=applied;});});toast('Account payment recorded');};
  app.querySelectorAll('[data-credit-payment-account]').forEach(sel=>sel.onchange=()=>{
    const [creditId,paymentId]=sel.dataset.creditPaymentAccount.split('|');
@@ -1500,8 +1720,8 @@ function renderDashboard(){
   const custom = view.dashboardCustom || {from:null,to:null};
   let rangeFrom=today, rangeTo=today;
   if(range==="month"){
-    const d=new Date(today+"T00:00:00");
-    rangeFrom=new Date(d.getFullYear(),d.getMonth(),1).toISOString().slice(0,10);
+    const d=new Date(today+"T12:00:00");
+    rangeFrom=localISODate(new Date(d.getFullYear(),d.getMonth(),1,12,0,0));
     rangeTo=today;
   }else if(range==="custom"){
     rangeFrom=custom.from||today;
@@ -1511,32 +1731,34 @@ function renderDashboard(){
   const periodLabel = range==="today" ? `Business Day · ${fmtDate(today)}` : range==="month" ? "This Month" : `Custom: ${fmtDate(rangeFrom)} – ${fmtDate(rangeTo)}`;
 
   const dashboardOrders = state.orders.filter(o=>inDashboardRange(businessDateForRecord(o)) && o.status!=="Cancelled" && !o.ownerName);
-  // Dashboard sales exclude delivery charges; delivery is tracked separately below.
+  // Revenue is item sales after discounts; tax, delivery and tips are not treated as food revenue.
   const totalDeliveryCharges = dashboardOrders.reduce((s,o)=>s+Number(o.deliveryCharge||0),0);
-  const totalSales = dashboardOrders.reduce((s,o)=>s+Number(o.total||0)-Number(o.deliveryCharge||0),0);
+  const totalSales = dashboardOrders.reduce((s,o)=>s+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)),0);
   const ordersCount = dashboardOrders.length;
   const avgOrder = ordersCount? totalSales/ordersCount : 0;
   const totalDiscounts = dashboardOrders.reduce((s,o)=>s+Number(o.discountAmount||0),0);
   const totalCommission = dashboardOrders.reduce((s,o)=>s+Number(o.commission||0),0);
-  const netSalesAfterCommission = dashboardOrders.reduce((s,o)=>s+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)-Number(o.commission||0)),0);
+  const netSalesAfterCommission = dashboardOrders.reduce((s,o)=>s+Number(o.subtotal||0)-Number(o.discountAmount||0)-Number(o.commission||0),0);
   const totalCOGS = dashboardOrders.reduce((s,o)=>s+Number(o.cogs||0),0);
   const periodExpenses = state.expenses.filter(e=>inDashboardRange(e.date)).reduce((s,e)=>s+Number(e.amount||0),0);
+  const periodWaste = (state.waste||[]).filter(w=>inDashboardRange(w.date)).reduce((s,w)=>s+Number(w.cost||0),0);
+  const periodCancellationLoss = state.orders.filter(o=>o.status==='Cancelled' && o.cancellationType==='prepared' && !o.ownerName && inDashboardRange(businessDateForRecord(o))).reduce((s,o)=>s+Math.max(0,Number(o.cancellationCost??o.cogs??0)),0);
   const grossProfit = totalSales - totalCOGS;
-  const netProfit = grossProfit - totalCommission;
+  const netProfit = grossProfit - totalCommission - periodExpenses - periodWaste - periodCancellationLoss;
   const pendingOrders = state.orders.filter(o=>o.status==='Accepted');
   const lowStock = state.ingredients.filter(i=>stockStatus(i)==="low");
   const outStock = state.ingredients.filter(i=>stockStatus(i)==="out");
   const periodPurchase = state.purchases.filter(p=>inDashboardRange(p.date)).reduce((s,p)=>s+Number(p.total||0),0)+periodExpenses;
 
   const byChannel = {}; getChannels().forEach(c=>byChannel[c]={sales:0,count:0});
-  dashboardOrders.forEach(o=>{ if(!byChannel[o.channel]) byChannel[o.channel]={sales:0,count:0}; byChannel[o.channel].sales+=Number(o.total||0)-Number(o.deliveryCharge||0); byChannel[o.channel].count++; });
+  dashboardOrders.forEach(o=>{ const sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)); if(!byChannel[o.channel]) byChannel[o.channel]={sales:0,count:0}; byChannel[o.channel].sales+=sale; byChannel[o.channel].count++; });
   const byPayment = {};
-  dashboardOrders.forEach(o=>{ byPayment[o.paymentMethod]=(byPayment[o.paymentMethod]||0)+Number(o.total||0)-Number(o.deliveryCharge||0); });
+  dashboardOrders.forEach(o=>{ byPayment[o.paymentMethod]=(byPayment[o.paymentMethod]||0)+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0)); });
   const itemSales = {};
   dashboardOrders.forEach(o=>o.items.forEach(it=>{ itemSales[it.name]=(itemSales[it.name]||0)+Number(it.qty||0); }));
   const bestSelling = Object.entries(itemSales).sort((a,b)=>b[1]-a[1]).slice(0,6);
   const dailySales={};
-  dashboardOrders.forEach(o=>{const day=businessDateForRecord(o);dailySales[day]=(dailySales[day]||0)+Number(o.total||0)-Number(o.deliveryCharge||0);});
+  dashboardOrders.forEach(o=>{const day=businessDateForRecord(o);dailySales[day]=(dailySales[day]||0)+Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));});
 
   return `
   <div class="panel" style="margin-bottom:16px;">
@@ -1564,7 +1786,7 @@ function renderDashboard(){
     <div class="stat-card"><div class="label">COGS · ${periodLabel}</div><div class="value small">${fmtMoney(totalCOGS)}</div><div class="sub">ingredients consumed</div></div>
     <div class="stat-card"><div class="label">Expenses Recorded</div><div class="value small">${fmtMoney(periodExpenses)}</div><div class="sub">${periodLabel.toLowerCase()}</div></div>
     <div class="stat-card ok"><div class="label">Gross Profit</div><div class="value small">${fmtMoney(grossProfit)}</div><div class="sub">sales − COGS</div></div>
-    <div class="stat-card ${netProfit<0?'bad':'ok'}"><div class="label">Net Profit</div><div class="value small">${fmtMoney(netProfit)}</div><div class="sub">after commission; expenses tracked in Purchases</div></div>
+    <div class="stat-card ${netProfit<0?'bad':'ok'}"><div class="label">Net Profit</div><div class="value small">${fmtMoney(netProfit)}</div><div class="sub">after commission, expenses, waste and prepared cancellations</div></div>
 
     <div class="stat-card ${pendingOrders.length?'warn':''}"><div class="label">Accepted Orders</div><div class="value small">${pendingOrders.length}</div><div class="sub">saved and accepted by the kitchen</div></div>
     <div class="stat-card ${lowStock.length?'warn':''}"><div class="label">Low Stock Items</div><div class="value small">${lowStock.length}</div><div class="sub">below minimum</div></div>
@@ -1648,241 +1870,6 @@ function canFulfil(menuItem, qty){
   });
 }
 
-
-/* ==================================================================
-   CUSTOMER CRM — customer master records linked to POS order history
-================================================================== */
-function crmPhoneKey(phone){ return String(phone||'').replace(/\D/g,''); }
-function crmNameKey(name){ return String(name||'').trim().toLowerCase().replace(/\s+/g,' '); }
-function crmCustomerKey(name,phone){
-  const p=crmPhoneKey(phone);
-  return p ? 'phone:'+p : (crmNameKey(name) ? 'name:'+crmNameKey(name) : '');
-}
-// How a customer appears in the POS suggestions. The phone tells apart
-// customers who share a name.
-function crmPickerLabel(c){ const n=String(c?.name||'').trim(), ph=String(c?.phone||'').trim(); return ph?n+' · '+ph:n; }
-function crmIsCustomerOrder(o){
-  return !!o && !String(o.ownerName||'').trim() && o.orderType!=='PR' &&
-    (!!String(o.customerName||'').trim() || !!crmPhoneKey(o.customerPhone));
-}
-// Customer lookup indexes. Built once per sync so matching stays fast as the
-// order history grows (the old version compared every order with every customer).
-function crmIndexAdd(idx,c){
-  idx.byId.set(String(c.id),c);
-  const p=crmPhoneKey(c.phone), n=crmNameKey(c.name);
-  if(p){ if(!idx.byPhone.has(p)) idx.byPhone.set(p,c); }
-  else if(n && !idx.byNameNoPhone.has(n)) idx.byNameNoPhone.set(n,c);
-}
-function crmBuildIndex(){
-  const idx={byId:new Map(),byPhone:new Map(),byNameNoPhone:new Map()};
-  (state.customers||[]).forEach(c=>crmIndexAdd(idx,c));
-  return idx;
-}
-// Matching rules:
-//  1. An order already linked to a customer (chosen at the POS) keeps that link.
-//  2. An order with a phone number matches only the customer with that phone.
-//  3. An order without a phone matches only a name-only customer with the same
-//     name.
-// Name-only and phone customers are never merged automatically, so different
-// people who share a name (e.g. "Ali") stay separate. To merge, pick the
-// customer at the POS or add the phone in the CRM.
-function crmUpsertFromOrder(order,idx){
-  if(!crmIsCustomerOrder(order)) return null;
-  state.customers ||= [];
-  idx ||= crmBuildIndex();
-  const phoneKey=crmPhoneKey(order.customerPhone), nameKey=crmNameKey(order.customerName);
-  if(!phoneKey && !nameKey) return null;
-  let c=order.customerId ? idx.byId.get(String(order.customerId)) : null;
-  if(!c) c=phoneKey ? idx.byPhone.get(phoneKey) : idx.byNameNoPhone.get(nameKey);
-  if(!c){
-    c={id:uid('cust'),name:String(order.customerName||'').trim()||'Customer',phone:String(order.customerPhone||'').trim(),
-      address:String(order.address||'').trim(),notes:'',createdAt:order.enteredAt||new Date().toISOString(),source:'POS'};
-    state.customers.push(c);
-    crmIndexAdd(idx,c);
-  }else{
-    if(!c.name || c.name==='Customer') c.name=String(order.customerName||'').trim()||c.name;
-    if(!c.phone && String(order.customerPhone||'').trim()){
-      const oldNameKey=crmNameKey(c.name);
-      c.phone=String(order.customerPhone).trim();
-      if(idx.byNameNoPhone.get(oldNameKey)===c) idx.byNameNoPhone.delete(oldNameKey);
-      if(phoneKey && !idx.byPhone.has(phoneKey)) idx.byPhone.set(phoneKey,c);
-    }
-    if(!c.address && order.address) c.address=String(order.address).trim();
-  }
-  order.customerId=c.id;
-  return c;
-}
-function syncCustomersFromOrders(){
-  if(!state) return;
-  state.customers ||= [];
-  state.settings ||= {};
-  const idx=crmBuildIndex();
-  // One-time repair for data saved by the first CRM version, which attached
-  // orders without a phone to any same-named customer who had one.
-  if(state.settings.crmMatchVersion!==2){
-    (state.orders||[]).forEach(o=>{
-      if(!o.customerId || crmPhoneKey(o.customerPhone)) return;
-      const linked=idx.byId.get(String(o.customerId));
-      if(linked && crmPhoneKey(linked.phone)) o.customerId='';
-    });
-    state.settings.crmMatchVersion=2;
-  }
-  (state.orders||[]).slice().reverse().forEach(o=>crmUpsertFromOrder(o,idx));
-}
-// Group customer orders once, so each customer's stats are a lookup, not a scan.
-function crmOrderIndex(){
-  const byCustomerId=new Map(), byKey=new Map(), position=new Map(), when=new Map();
-  (state.orders||[]).forEach((o,i)=>{
-    if(!crmIsCustomerOrder(o)) return;
-    position.set(o,i); when.set(o,orderDateTimeValue(o));
-    if(o.customerId){ const k=String(o.customerId); if(!byCustomerId.has(k)) byCustomerId.set(k,[]); byCustomerId.get(k).push(o); }
-    const key=crmCustomerKey(o.customerName,o.customerPhone);
-    if(key){ if(!byKey.has(key)) byKey.set(key,[]); byKey.get(key).push(o); }
-  });
-  return {byCustomerId,byKey,position,when};
-}
-function crmCustomerStats(customer,index){
-  index ||= crmOrderIndex();
-  const seen=new Set(), orders=[];
-  const add=o=>{ if(!seen.has(o)){ seen.add(o); orders.push(o); } };
-  if(customer.id) (index.byCustomerId.get(String(customer.id))||[]).forEach(add);
-  (index.byKey.get(crmCustomerKey(customer.name,customer.phone))||[]).forEach(add);
-  orders.sort((a,b)=>(index.when.get(b)-index.when.get(a)) || (index.position.get(a)-index.position.get(b)));
-  const valid=orders.filter(o=>o.status!=='Cancelled');
-  const spend=valid.reduce((sum,o)=>sum+(Number(o.total)||0),0);
-  const first=valid.length?valid[valid.length-1]:null;
-  const last=valid[0]||null;
-  const itemCounts={};
-  valid.forEach(o=>(o.items||[]).forEach(i=>{
-    const name=String(i.name||'Item');
-    itemCounts[name]=(itemCounts[name]||0)+(Number(i.qty)||0);
-  }));
-  const topItems=Object.entries(itemCounts).map(([name,qty])=>({name,qty})).sort((a,b)=>b.qty-a.qty).slice(0,5);
-  const days=last?Math.floor((Date.now()-orderDateTimeValue(last))/86400000):99999;
-  let segment='New';
-  if(valid.length>=10 || spend>=25000) segment='VIP';
-  else if(days>60 && valid.length) segment='Inactive';
-  else if(valid.length>=2) segment='Regular';
-  return {orders,valid,spend,first,last,days,average:valid.length?spend/valid.length:0,topItems,segment};
-}
-function crmAllCustomers(){
-  syncCustomersFromOrders();
-  const index=crmOrderIndex();
-  return (state.customers||[]).map(c=>({customer:c,...crmCustomerStats(c,index)}))
-    .sort((a,b)=>orderDateTimeValue(b.last||{})-orderDateTimeValue(a.last||{}));
-}
-function renderCRM(){
-  const all=crmAllCustomers();
-  const q=String(view.crmSearch||'').trim().toLowerCase();
-  const seg=view.crmSegment||'All';
-  const rows=all.filter(x=>{
-    const hay=[x.customer.name,x.customer.phone,x.customer.address,x.customer.notes].join(' ').toLowerCase();
-    return (!q||hay.includes(q)) && (seg==='All'||x.segment===seg);
-  });
-  const active=all.filter(x=>x.valid.length && x.days<=60).length;
-  const returning=all.filter(x=>x.valid.length>=2).length;
-  const totalSpend=all.reduce((n,x)=>n+x.spend,0);
-  const returningSpend=all.filter(x=>x.valid.length>=2).reduce((n,x)=>n+x.spend,0);
-  const acquisitionMonths=[];
-  for(let offset=5;offset>=0;offset--){
-    const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-offset);
-    const key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-    acquisitionMonths.push({key,label:d.toLocaleDateString(undefined,{month:'short',year:'2-digit'}),count:all.filter(x=>x.first&&String(x.first.date||'').slice(0,7)===key).length});
-  }
-  const maxAcq=Math.max(1,...acquisitionMonths.map(x=>x.count));
-  const top=all.slice().sort((a,b)=>b.spend-a.spend).slice(0,5);
-  return `
-  <div class="grid g4">
-    <div class="stat-card accent"><div class="label">Total Customers</div><div class="value">${all.length}</div><div class="sub">Unique phone numbers / customer names</div></div>
-    <div class="stat-card ok"><div class="label">Returning Customers</div><div class="value">${all.length?fmtNum(returning/all.length*100,1)+'%':'0%'}</div><div class="sub">${returning} customers with 2+ non-cancelled orders</div></div>
-    <div class="stat-card"><div class="label">Customer Revenue</div><div class="value small">${fmtMoney(totalSpend)}</div><div class="sub">Excludes cancelled and owner / PR orders</div></div>
-    <div class="stat-card"><div class="label">Active in Last 60 Days</div><div class="value">${active}</div><div class="sub">Customers with a recent order</div></div>
-  </div>
-  <div class="grid g2" style="margin-top:16px;">
-    <div class="panel"><div class="panel-head"><h3>Top Customers</h3><span class="foot-note">By non-cancelled order spend</span></div>
-      <div class="tbl-wrap"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Spent</th></tr></thead><tbody>
-      ${top.length?top.map(x=>`<tr><td><button class="btn sm ghost" data-crm-open="${esc(x.customer.id)}">${esc(x.customer.name)}</button></td><td class="num">${x.valid.length}</td><td class="num">${fmtMoney(x.spend)}</td></tr>`).join(''):`<tr><td colspan="3" class="empty">No customer records yet.</td></tr>`}
-      </tbody></table></div>
-    </div>
-    <div class="panel"><div class="panel-head"><h3>Customer Segments</h3><span class="foot-note">Automatically calculated</span></div><div class="panel-body">
-      <div class="grid g2">${['VIP','Regular','New','Inactive'].map(k=>`<div class="card"><div class="crm-kpi">${k} customers</div><div class="crm-kpi-value">${all.filter(x=>x.segment===k).length}</div></div>`).join('')}</div>
-      <div class="card" style="margin-top:10px;"><div class="crm-kpi">Revenue from Returning Customers</div><div class="crm-kpi-value">${fmtMoney(returningSpend)}</div></div>
-      <div class="foot-note">VIP: 10+ orders or Rs. 25,000+ spend · Regular: 2+ orders · Inactive: last order over 60 days ago · New: remaining customers.</div>
-    </div></div>
-  </div>
-  <div class="panel" style="margin-top:18px;"><div class="panel-head"><h3>New Customer Acquisition</h3><span class="foot-note">First non-cancelled order · last 6 months</span></div><div class="panel-body">
-    ${acquisitionMonths.map(m=>`<div style="display:grid;grid-template-columns:64px 1fr 34px;gap:10px;align-items:center;margin:9px 0;"><span class="dim">${m.label}</span><div style="height:9px;background:#25252c;border-radius:99px;overflow:hidden;"><div style="height:100%;width:${m.count/maxAcq*100}%;background:linear-gradient(90deg,var(--ember),var(--accent));border-radius:99px;"></div></div><b class="num">${m.count}</b></div>`).join('')}
-  </div></div>
-  <div class="panel" style="margin-top:18px;">
-    <div class="panel-head"><h3>Customer Directory <span class="faint" style="font-weight:500;">(${rows.length})</span></h3>
-      <div class="crm-toolbar"><input id="crmSearch" type="search" placeholder="Search name, phone, address or notes…" value="${esc(view.crmSearch||'')}">
-        <select id="crmSegment"><option value="All">All segments</option>${['VIP','Regular','New','Inactive'].map(k=>`<option value="${k}" ${seg===k?'selected':''}>${k}</option>`).join('')}</select>
-        <button class="btn primary" id="crmAddCustomer">＋ Add Customer</button></div>
-    </div>
-    <div class="tbl-wrap"><table><thead><tr><th>Customer</th><th>Phone</th><th>Segment</th><th class="num">Orders</th><th class="num">Total Spent</th><th class="num">Avg. Order</th><th>Last Order</th><th></th></tr></thead>
-    <tbody>${rows.length?rows.map(x=>`<tr>
-      <td><b>${esc(x.customer.name||'Customer')}</b><div class="faint" style="font-size:10px;">${esc(x.customer.address||'')}</div></td>
-      <td class="mono">${esc(x.customer.phone||'—')}</td><td><span class="crm-segment ${x.segment.toLowerCase()}">${x.segment}</span></td>
-      <td class="num">${x.valid.length}</td><td class="num">${fmtMoney(x.spend)}</td><td class="num">${fmtMoney(x.average)}</td>
-      <td>${x.last?fmtDate(x.last.date):'—'}</td><td><div class="btn-row"><button class="btn sm ghost" data-crm-open="${esc(x.customer.id)}">Profile</button><button class="btn sm" data-crm-edit="${esc(x.customer.id)}">Edit</button></div></td>
-    </tr>`).join(''):`<tr><td colspan="8" class="empty"><div class="big">No customers found</div>Place orders with a customer name or phone number, or add a customer manually.</td></tr>`}</tbody></table></div>
-  </div>`;
-}
-function openCRMCustomerModal(customer=null){
-  const c=customer||{name:'',phone:'',address:'',notes:''};
-  openModal({title:customer?'Edit Customer':'Add Customer',body:`
-    <div class="field"><label>Customer Name *</label><input id="crmName" value="${esc(c.name||'')}" placeholder="Full name"></div>
-    <div class="field-row"><div class="field"><label>Phone Number</label><input id="crmPhone" value="${esc(c.phone||'')}" placeholder="03xx xxxxxxx"></div><div class="field"><label>Address</label><input id="crmAddress" value="${esc(c.address||'')}" placeholder="Delivery address"></div></div>
-    <div class="field"><label>Internal Notes</label><textarea id="crmNotes" rows="3" placeholder="Preferences and service notes…">${esc(c.notes||'')}</textarea></div>
-    <div class="foot-note">Orders are matched by normalized phone number. If no phone is available, customer name is used as a fallback.</div>
-  `,foot:`<button class="btn ghost" data-modal-close>Cancel</button><button class="btn primary" id="crmSaveCustomer">Save Customer</button>`,onMount:wrap=>{
-    wrap.querySelector('#crmSaveCustomer').onclick=()=>{
-      const name=wrap.querySelector('#crmName').value.trim(),phone=wrap.querySelector('#crmPhone').value.trim();
-      const address=wrap.querySelector('#crmAddress').value.trim(),notes=wrap.querySelector('#crmNotes').value.trim();
-      if(!name){toast('Enter a customer name.');return;}
-      const key=crmCustomerKey(name,phone);
-      const newPhone=crmPhoneKey(phone),newName=crmNameKey(name);
-      const duplicate=(state.customers||[]).find(x=>String(x.id)!==String(c.id||'') &&
-        ((newPhone && crmPhoneKey(x.phone)===newPhone) ||
-         (newName && crmNameKey(x.name)===newName && (!crmPhoneKey(x.phone)||!newPhone))));
-      if(duplicate){toast('A customer with this phone number or name already exists. Edit that record instead.');return;}
-      if(customer) Object.assign(customer,{name,phone,address,notes});
-      else {state.customers||=[];state.customers.push({id:uid('cust'),name,phone,address,notes,createdAt:new Date().toISOString(),source:'Manual'});}
-      closeModal();scheduleSave();render();toast('Customer record saved.');
-    };
-  }});
-}
-function openCRMProfile(id){
-  const c=(state.customers||[]).find(x=>String(x.id)===String(id)); if(!c)return;
-  const x=crmCustomerStats(c),orders=x.orders;
-  openModal({title:'Customer Profile · '+(c.name||'Customer'),wide:true,body:`
-    <div class="card" style="margin-bottom:14px;"><div class="crm-profile-head"><div class="crm-avatar">${esc((c.name||'C').trim().charAt(0).toUpperCase())}</div><div><div style="font-size:18px;font-weight:850;">${esc(c.name||'Customer')}</div><div class="dim">${esc(c.phone||'No phone')} · ${esc(c.address||'No address')}</div><span class="crm-segment ${x.segment.toLowerCase()}">${x.segment}</span></div></div>${c.notes?`<div class="foot-note" style="margin-top:10px;">${esc(c.notes)}</div>`:''}</div>
-    <div class="grid g4" style="margin-bottom:16px;">
-      <div class="card"><div class="crm-kpi">Total Orders</div><div class="crm-kpi-value">${orders.length}</div></div>
-      <div class="card"><div class="crm-kpi">Valid Orders</div><div class="crm-kpi-value">${x.valid.length}</div></div>
-      <div class="card"><div class="crm-kpi">Total Spent</div><div class="crm-kpi-value" style="font-size:17px;">${fmtMoney(x.spend)}</div></div>
-      <div class="card"><div class="crm-kpi">Average Order</div><div class="crm-kpi-value" style="font-size:17px;">${fmtMoney(x.average)}</div></div>
-    </div>
-    <div class="grid g2" style="margin-bottom:14px;"><div class="card"><div class="crm-kpi">First Order</div><b>${x.first?fmtDate(x.first.date):'—'}</b></div><div class="card"><div class="crm-kpi">Last Order</div><b>${x.last?fmtDate(x.last.date):'—'}</b></div></div>
-    <div class="panel" style="margin-bottom:14px;"><div class="panel-head"><h3>Frequently Ordered Items</h3></div><div class="panel-body">${x.topItems.length?x.topItems.map(i=>`<div class="tot-row"><span>${esc(i.name)}</span><b>${fmtNum(i.qty,0)} ordered</b></div>`).join(''):'<div class="empty">No item history available.</div>'}</div></div>
-    <div class="panel"><div class="panel-head"><h3>Complete Order History (${orders.length})</h3></div><div class="tbl-wrap"><table><thead><tr><th>Order</th><th>Date</th><th>Items</th><th>Channel</th><th>Payment</th><th class="num">Total</th><th>Status</th><th></th></tr></thead>
-      <tbody>${orders.length?orders.map(o=>`<tr><td class="mono">${esc(o.orderNumber||'')}</td><td>${fmtDate(o.date)}</td><td>${(o.items||[]).map(i=>`${esc(i.name)} ×${Number(i.qty)||0}`).join(', ')}</td><td>${esc(o.channel||'')}</td><td>${esc(o.paymentMethod||'')}</td><td class="num">${fmtMoney(o.total)}</td><td>${statusBadge(o.status)}</td><td><button class="btn sm ghost" data-crm-order="${esc(o.id)}">Open</button></td></tr>`).join(''):`<tr><td colspan="8" class="empty">No orders linked to this customer yet.</td></tr>`}</tbody>
-    </table></div></div><div class="foot-note">Cancelled orders remain visible in history but are excluded from spending and loyalty calculations.</div>
-  `,foot:`<button class="btn" id="crmProfileEdit">Edit Customer</button><button class="btn primary" data-modal-close>Close</button>`,onMount:wrap=>{
-    wrap.querySelector('#crmProfileEdit').onclick=()=>{closeModal();openCRMCustomerModal(c);};
-    wrap.querySelectorAll('[data-crm-order]').forEach(b=>b.onclick=()=>{const oid=b.getAttribute('data-crm-order');closeModal();openOrderModal(oid);});
-  }});
-}
-function bindCRMEvents(app){
-  const search=document.getElementById('crmSearch');
-  if(search) search.oninput=()=>{view.crmSearch=search.value;const pos=search.selectionStart;render();const next=document.getElementById('crmSearch');if(next){next.focus();next.setSelectionRange(pos,pos);}};
-  const segment=document.getElementById('crmSegment');
-  if(segment) segment.onchange=()=>{view.crmSegment=segment.value;render();};
-  const add=document.getElementById('crmAddCustomer'); if(add)add.onclick=()=>openCRMCustomerModal();
-  app.querySelectorAll('[data-crm-open]').forEach(b=>b.onclick=()=>openCRMProfile(b.getAttribute('data-crm-open')));
-  app.querySelectorAll('[data-crm-edit]').forEach(b=>b.onclick=()=>{const c=(state.customers||[]).find(x=>String(x.id)===String(b.getAttribute('data-crm-edit')));if(c)openCRMCustomerModal(c);});
-}
-
 function renderOrders(){
   const f = view.ordersFilter;
   // Newest order sequence first: ORD-1039, ORD-1038, ORD-1037...
@@ -1898,7 +1885,14 @@ function renderOrders(){
   if(f.from) list = list.filter(o=>o.date>=f.from);
   if(f.to) list = list.filter(o=>o.date<=f.to);
 
+  const preparedLossTotal=list.reduce((sum,o)=>sum+(o.status==="Cancelled" && o.cancellationType==="prepared" ? Number(o.cancellationCost ?? o.cogs ?? 0) : 0),0);
+  const preparedLossCount=list.filter(o=>o.status==="Cancelled" && o.cancellationType==="prepared").length;
   return `
+  <div class="stat-card bad" style="margin-bottom:14px;">
+    <div class="label">Prepared Order Cancellation Loss</div>
+    <div class="value">${fmtMoney(preparedLossTotal)}</div>
+    <div class="sub">${preparedLossCount} prepared order${preparedLossCount===1?'':'s'} cancelled · ingredient/product cost only</div>
+  </div>
   <div class="panel">
     <div class="panel-head">
       <h3>All Orders</h3>
@@ -1916,10 +1910,12 @@ function renderOrders(){
       </div>
     </div>
     <div class="tbl-wrap"><table>
-      <thead><tr><th>Order</th><th>Date/Time</th><th>Customer / Owner</th><th>Channel</th><th>Payment</th><th class="num">Net Total</th><th class="num">COGS</th><th class="num">Profit</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th>Order</th><th>Date/Time</th><th>Customer / Owner</th><th>Channel</th><th>Payment</th><th class="num">Net Total</th><th class="num">COGS</th><th class="num">Cancellation Loss</th><th class="num">Profit</th><th>Status</th><th></th></tr></thead>
       <tbody>
       ${list.length? list.map(o=>{
-        const profit = o.total - (o.cogs||0) - o.commission;
+        const profit = o.status==="Cancelled"
+          ? (o.cancellationType==="prepared" ? -Math.max(0,Number(o.cancellationCost??o.cogs??0)) : 0)
+          : o.total - (o.cogs||0) - o.commission;
         return `<tr>
           <td class="mono">${o.orderNumber}</td>
           <td>${fmtDate(o.date)} ${o.time}</td>
@@ -1928,11 +1924,12 @@ function renderOrders(){
           <td>${o.paymentMethod}</td>
           <td class="num">${fmtMoney(o.total)}</td>
           <td class="num dim">${fmtMoney(o.cogs||0)}</td>
+          <td class="num" style="color:${o.cancellationType==='prepared'?'var(--bad)':'var(--text-faint)'}">${o.cancellationType==='prepared'?fmtMoney(o.cancellationCost??o.cogs??0):'—'}</td>
           <td class="num ${profit<0?'':''}" style="color:${profit<0?'var(--bad)':'var(--ok)'}">${fmtMoney(profit)}</td>
           <td>${statusBadge(o.status)}</td>
           <td><div class="btn-row" style="justify-content:flex-end;gap:6px;"><button class="btn sm ghost" data-open-order="${o.id}">Open</button><button class="btn sm danger" data-delete-order="${o.id}" title="Delete this order permanently">Delete</button></div></td>
         </tr>`;
-      }).join("") : `<tr><td colspan="10" class="empty">No orders match these filters.</td></tr>`}
+      }).join("") : `<tr><td colspan="11" class="empty">No orders match these filters.</td></tr>`}
       </tbody></table></div>
   </div>`;
 }
@@ -2002,7 +1999,9 @@ function renderOwnerOrders(){
 /* Owner orders are excluded from normal sales/profit reporting because they are not customer sales. */
 /* Order detail modal content */
 function orderDetailHTML(order){
-  const profit = order.total - (order.cogs||0) - order.commission;
+  const profit = order.status==="Cancelled"
+    ? (order.cancellationType==="prepared" ? -Math.max(0,Number(order.cancellationCost??order.cogs??0)) : 0)
+    : order.total - (order.cogs||0) - order.commission;
   const isOwnerOrder=!!String(order.ownerName||"").trim();
   const isPROrder=order.orderType==='PR';
   return `
@@ -2029,9 +2028,10 @@ function orderDetailHTML(order){
   <div class="tot-row"><span>Platform Commission</span><span class="num">${fmtMoney(order.commission)}</span></div>
   <div class="tot-row"><span>Food Cost (COGS)</span><span class="num">${fmtMoney(order.cogs||0)}</span></div>
   <div class="tot-row grand"><span>Order Profit</span><span class="num" style="color:${profit<0?'var(--bad)':'var(--ok)'}">${fmtMoney(profit)}</span></div>
+  ${order.status==="Cancelled" && order.cancellationType==="prepared"?`<div class="card" style="margin-top:12px;border-color:rgba(255,77,95,.45);"><div style="font-weight:850;color:var(--bad);">PREPARED ORDER — FOOD LOSS</div><div class="tot-row"><span>Cost of goods wasted</span><b class="num" style="color:var(--bad)">${fmtMoney(order.cancellationCost??order.cogs??0)}</b></div><div class="foot-note">${esc(order.cancellationNote||'Food prepared before customer cancellation. Ingredients were not restocked.')}</div></div>`:order.status==="Cancelled"?`<div class="foot-note" style="margin-top:10px;">${esc(order.cancellationNote||'Order cancelled.')}</div>`:''}
   ${order.notes?`<div class="foot-note">Notes: ${esc(order.notes)}</div>`:''}
   <div class="btn-row" style="margin-top:16px;">
-    ${order.status!=="Cancelled"?`<button class="btn danger" data-cancel-order="${order.id}">Cancel & Restock</button>`:''}
+    ${order.status!=="Cancelled"?`<button class="btn danger" data-cancel-prepared-order="${order.id}">Cancel — Food Prepared (Record Loss)</button><button class="btn ghost" data-cancel-unprepared-order="${order.id}">Cancel — Not Prepared (Restock)</button>`:''}
     <button class="btn danger" data-delete-order="${order.id}">Delete Order</button>
   </div>`;
 }
@@ -3307,132 +3307,55 @@ function wasteFormHTML(){
    PROFIT & LOSS
 ================================================================== */
 function renderPL(){
-  const range = view.plRange;
-  const custom = view.plCustom;
-  const orders = state.orders.filter(o=>o.status!=="Cancelled" && !o.ownerName && inRange(o.date,range,custom));
-  const expenses = state.expenses.filter(e=>inRange(e.date,range,custom));
-  const grossSales = orders.reduce((s,o)=>s+o.subtotal,0);
-  const discounts = orders.reduce((s,o)=>s+o.discountAmount,0);
-  const netSales = grossSales-discounts;
-  const cogs = orders.reduce((s,o)=>s+(o.cogs||0),0);
-  const grossProfit = netSales-cogs;
-  const commission = orders.reduce((s,o)=>s+o.commission,0);
-  const opex = 0;
-  const netProfit = grossProfit-commission;
-  const grossMargin = netSales? grossProfit/netSales*100:0;
-  const netMargin = netSales? netProfit/netSales*100:0;
-
+  const range=view.plRange||"today", custom=view.plCustom||{from:null,to:null};
+  const orders=financialPeriodOrders(range,custom), extras=financialPeriodExtras(range,custom);
+  const f=calculateProfitSummary(orders,extras);
+  const grossMargin=f.netSales?f.grossProfit/f.netSales*100:0;
+  const netMargin=f.netSales?f.netProfit/f.netSales*100:0;
+  const label=range==="today"?"Business Day":range==="week"?"This Week":range==="month"?"This Month":range==="yesterday"?"Yesterday":"Custom Range";
   return `
-  <div class="tabs">
-    ${[["today","Today"],["yesterday","Yesterday"],["week","This Week"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-pl-range="${k}">${l}</button>`).join("")}
-  </div>
-  ${range==="custom"?`<div class="field-row" style="max-width:400px;margin-bottom:16px;">
-    <div class="field"><label>From</label><input type="date" id="plFrom" value="${custom.from||''}"></div>
-    <div class="field"><label>To</label><input type="date" id="plTo" value="${custom.to||''}"></div>
-  </div>`:''}
-
-  <div class="panel">
-    <div class="panel-head"><h3>Profit &amp; Loss Statement</h3><button class="btn ghost" id="printPL">Print Report</button></div>
-    <div class="panel-body">
-      <table>
-        <tbody>
-          <tr><td>Gross Sales</td><td class="num">${fmtMoney(grossSales)}</td></tr>
-          <tr><td class="dim">− Discounts</td><td class="num dim">− ${fmtMoney(discounts)}</td></tr>
-          <tr style="border-top:1px solid var(--border-soft);"><td><b>Net Sales</b></td><td class="num"><b>${fmtMoney(netSales)}</b></td></tr>
-          <tr><td class="dim">− Food Cost (COGS)</td><td class="num dim">− ${fmtMoney(cogs)}</td></tr>
-          <tr style="border-top:1px solid var(--border-soft);"><td><b>Gross Profit</b></td><td class="num"><b>${fmtMoney(grossProfit)}</b></td></tr>
-          <tr><td class="dim">− Platform Commissions</td><td class="num dim">− ${fmtMoney(commission)}</td></tr>
-          <tr style="border-top:1px solid var(--border);"><td style="font-family:var(--serif);font-size:16px;">Net Profit</td><td class="num" style="font-family:var(--serif);font-size:16px;color:${netProfit<0?'var(--bad)':'var(--ok)'}">${fmtMoney(netProfit)}</td></tr>
-        </tbody>
-      </table>
-      <div class="grid g2" style="margin-top:16px;">
-        <div class="card"><div class="faint" style="font-size:11px;">Gross Margin</div><div class="mono" style="font-size:18px;">${fmtNum(grossMargin,1)}%</div></div>
-        <div class="card"><div class="faint" style="font-size:11px;">Net Margin</div><div class="mono" style="font-size:18px;">${fmtNum(netMargin,1)}%</div></div>
-      </div>
-    </div>
-  </div>
-  <div class="foot-note" style="margin-top:10px;">Expenses are included in the Purchases overview for cash-out tracking, but are not deducted again in this profit calculation.</div>
-  `;
+  <div class="tabs">${[["today","Business Day"],["yesterday","Yesterday"],["week","This Week"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-pl-range="${k}">${l}</button>`).join("")}</div>
+  ${range==="custom"?`<div class="field-row" style="max-width:400px;margin-bottom:16px;"><div class="field"><label>From</label><input type="date" id="plFrom" value="${custom.from||currentBusinessDate()}"></div><div class="field"><label>To</label><input type="date" id="plTo" value="${custom.to||currentBusinessDate()}"></div></div>`:''}
+  <div class="panel"><div class="panel-head"><div><h3>Profit &amp; Loss Statement</h3><div class="foot-note">${label} · orders grouped by business date</div></div><button class="btn ghost" id="printPL">Print Report</button></div><div class="panel-body">
+  <table><tbody>
+    <tr><td>Gross Item Sales</td><td class="num">${fmtMoney(f.grossSales)}</td></tr>
+    <tr><td class="dim">− Discounts</td><td class="num dim">− ${fmtMoney(f.discounts)}</td></tr>
+    <tr><td><b>Net Sales</b></td><td class="num"><b>${fmtMoney(f.netSales)}</b></td></tr>
+    <tr><td class="dim">− Food Cost (COGS)</td><td class="num dim">− ${fmtMoney(f.cogs)}</td></tr>
+    <tr><td><b>Gross Profit</b></td><td class="num"><b>${fmtMoney(f.grossProfit)}</b></td></tr>
+    <tr><td class="dim">− Platform Commissions</td><td class="num dim">− ${fmtMoney(f.commission)}</td></tr>
+    <tr><td class="dim">− Operating Expenses</td><td class="num dim">− ${fmtMoney(f.expenses)}</td></tr>
+    <tr><td class="dim">− Waste Cost</td><td class="num dim">− ${fmtMoney(f.waste)}</td></tr>
+    <tr><td class="dim">− Prepared Cancellation Loss</td><td class="num dim">− ${fmtMoney(f.cancellationLoss)}</td></tr>
+    <tr style="border-top:1px solid var(--border);"><td style="font-family:var(--serif);font-size:16px;"><b>NET PROFIT</b></td><td class="num" style="font-family:var(--serif);font-size:16px;color:${f.netProfit<0?'var(--bad)':'var(--ok)'}"><b>${fmtMoney(f.netProfit)}</b></td></tr>
+  </tbody></table>
+  <div class="grid g2" style="margin-top:16px;"><div class="card"><div class="faint" style="font-size:11px;">Gross Margin</div><div class="mono" style="font-size:18px;">${fmtNum(grossMargin,1)}%</div></div><div class="card"><div class="faint" style="font-size:11px;">Net Margin</div><div class="mono" style="font-size:18px;">${fmtNum(netMargin,1)}%</div></div></div>
+  </div></div>
+  <div class="foot-note" style="margin-top:10px;">Inventory purchases are not deducted again here; they are stock purchases. Recorded operating expenses, logged waste, and prepared-order food losses are deducted.</div>`;
 }
 
 /* ==================================================================
    REPORTS / SALES ANALYTICS
 ================================================================== */
 function renderReports(){
-  const range = view.repRange||"month";
-  const custom = view.repCustom||{from:null,to:null};
-  const orders = state.orders.filter(o=>o.status!=="Cancelled" && !o.ownerName && inRange(o.date,range,custom));
-  const byDay = {};
-  orders.forEach(o=>{ byDay[o.date]=(byDay[o.date]||0)+o.total; });
-  const days = Object.keys(byDay).sort();
-  const maxDay = Math.max(1,...Object.values(byDay));
-
-  const byItem = {};
-  orders.forEach(o=>o.items.forEach(it=>{ if(!byItem[it.name]) byItem[it.name]={qty:0,rev:0}; byItem[it.name].qty+=it.qty; byItem[it.name].rev+=it.price*it.qty; }));
-  const itemRows = Object.entries(byItem).sort((a,b)=>b[1].rev-a[1].rev);
-
-  const byCat = {};
-  orders.forEach(o=>o.items.forEach(it=>{ const mi=getMenuItem(it.menuItemId); const cat = mi?mi.category:"Other"; byCat[cat]=(byCat[cat]||0)+it.price*it.qty; }));
-
-  const byChannel = {}; orders.forEach(o=>{ byChannel[o.channel]=(byChannel[o.channel]||0)+o.total; });
-  const byPay = {}; orders.forEach(o=>{ byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+o.total; });
-
-  const totalSales = orders.reduce((s,o)=>s+o.total,0);
-  const totalDisc = orders.reduce((s,o)=>s+o.discountAmount,0);
-  const totalComm = orders.reduce((s,o)=>s+o.commission,0);
-  const totalCogs = orders.reduce((s,o)=>s+(o.cogs||0),0);
-  const grossProfit = totalSales-totalCogs;
-
+  const range=view.repRange||"month", custom=view.repCustom||{from:null,to:null};
+  const orders=financialPeriodOrders(range,custom), extras=financialPeriodExtras(range,custom), f=calculateProfitSummary(orders,extras);
+  const byDay={},byItem={},byCat={},byChannel={},byPay={};
+  orders.forEach(o=>{
+    const day=businessDateForRecord(o), sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));
+    byDay[day]=(byDay[day]||0)+sale; byChannel[o.channel]=(byChannel[o.channel]||0)+sale; byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+sale;
+    (o.items||[]).forEach(it=>{const qty=Number(it.qty||0),rev=Number(it.price||0)*qty; if(!byItem[it.name])byItem[it.name]={qty:0,rev:0};byItem[it.name].qty+=qty;byItem[it.name].rev+=rev;const mi=getMenuItem(it.menuItemId),cat=mi?mi.category:"Other";byCat[cat]=(byCat[cat]||0)+rev;});
+  });
+  const days=Object.keys(byDay).sort(),maxDay=Math.max(1,...Object.values(byDay));
+  const itemRows=Object.entries(byItem).sort((a,b)=>b[1].rev-a[1].rev);
+  const periodLabel=range==="today"?"Business Day":range==="week"?"This Week":range==="month"?"This Month":range==="yesterday"?"Yesterday":"Custom Range";
   return `
-  <div class="panel" style="margin-bottom:16px;">
-    <div class="panel-head">
-      <div><h3>Sales Report Period</h3><div class="foot-note">Choose the period for the analytics and the printable sales report.</div></div>
-      <div class="btn-row">
-        ${[["today","Today"],["week","This Week"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-rep-range="${k}">${l}</button>`).join("")}
-        <button class="btn ghost" id="exportSalesSummaryCSVBtn">↓ Export CSV</button>
-        <button class="btn ghost" id="previewSalesReportBtn">👁 Preview Report</button>
-        <button class="btn primary" id="printSalesReportBtn">🖨 Print Summary</button>
-      </div>
-    </div>
-    ${range==="custom"?`<div class="panel-body" style="padding-top:0;"><div class="field-row" style="max-width:440px;margin:0;">
-      <div class="field"><label>From</label><input type="date" id="repFrom" value="${custom.from||todayISO()}"></div>
-      <div class="field"><label>To</label><input type="date" id="repTo" value="${custom.to||todayISO()}"></div>
-    </div></div>`:''}
-  </div>
-  <div class="grid g4" style="margin-bottom:16px;">
-    <div class="stat-card accent"><div class="label">Sales</div><div class="value small">${fmtMoney(totalSales)}</div></div>
-    <div class="stat-card"><div class="label">Orders</div><div class="value small">${orders.length}</div></div>
-    <div class="stat-card"><div class="label">Discounts / Commission</div><div class="value small">${fmtMoney(totalDisc+totalComm)}</div></div>
-    <div class="stat-card ok"><div class="label">Gross Profit</div><div class="value small">${fmtMoney(grossProfit)}</div></div>
-  </div>
-
-  <div class="panel" style="margin-bottom:16px;">
-    <div class="panel-head"><h3>Sales by Day</h3></div>
-    <div class="panel-body">
-      ${days.length? `<div style="display:flex;align-items:flex-end;gap:6px;height:140px;">
-        ${days.map(d=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;">
-          <div style="width:100%;background:var(--ember);border-radius:3px 3px 0 0;height:${Math.max(3,byDay[d]/maxDay*110)}px;" title="${fmtMoney(byDay[d])}"></div>
-          <div class="faint" style="font-size:9.5px;writing-mode:vertical-rl;transform:rotate(180deg);height:34px;">${fmtDate(d).slice(0,6)}</div>
-        </div>`).join("")}
-      </div>` : `<div class="empty">No sales in this period.</div>`}
-    </div>
-  </div>
-
-  <div class="grid g3">
-    <div class="panel"><div class="panel-head"><h3>By Menu Item</h3></div><div class="tbl-wrap"><table>
-      <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Revenue</th></tr></thead>
-      <tbody>${itemRows.length?itemRows.map(([n,d])=>`<tr><td>${esc(n)}</td><td class="num">${d.qty}</td><td class="num">${fmtMoney(d.rev)}</td></tr>`).join(""):`<tr><td colspan="3" class="empty">No data.</td></tr>`}</tbody>
-    </table></div></div>
-    <div class="panel"><div class="panel-head"><h3>By Category</h3></div><div class="tbl-wrap"><table>
-      <tbody>${Object.entries(byCat).length?Object.entries(byCat).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`<tr><td>${esc(c)}</td><td class="num">${fmtMoney(v)}</td></tr>`).join(""):`<tr><td class="empty">No data.</td></tr>`}</tbody>
-    </table></div></div>
-    <div class="panel"><div class="panel-head"><h3>By Channel / Payment</h3></div><div class="panel-body" style="font-size:12.5px;">
-      <div class="dim" style="margin-bottom:4px;">Channel</div>
-      ${Object.entries(byChannel).map(([c,v])=>`<div class="tot-row"><span>${c}</span><span class="num">${fmtMoney(v)}</span></div>`).join("")||'<div class="empty">No data.</div>'}
-      <div class="dim" style="margin:10px 0 4px 0;">Payment Method</div>
-      ${Object.entries(byPay).map(([c,v])=>`<div class="tot-row"><span>${c}</span><span class="num">${fmtMoney(v)}</span></div>`).join("")||'<div class="empty">No data.</div>'}
-    </div></div>
-  </div>`;
+  <div class="panel" style="margin-bottom:16px;"><div class="panel-head"><div><h3>Sales Report Period</h3><div class="foot-note">${periodLabel} · date filters follow the configured business-day boundary.</div></div><div class="btn-row">${[["today","Business Day"],["week","This Week"],["month","This Month"],["custom","Custom Range"]].map(([k,l])=>`<button class="tab ${range===k?'active':''}" data-rep-range="${k}">${l}</button>`).join("")}<button class="btn ghost" id="exportSalesSummaryCSVBtn">↓ Export CSV</button><button class="btn ghost" id="previewSalesReportBtn">👁 Preview Report</button><button class="btn primary" id="printSalesReportBtn">🖨 Print Summary</button></div></div>
+  ${range==="custom"?`<div class="panel-body" style="padding-top:0;"><div class="field-row" style="max-width:440px;margin:0;"><div class="field"><label>From</label><input type="date" id="repFrom" value="${custom.from||currentBusinessDate()}"></div><div class="field"><label>To</label><input type="date" id="repTo" value="${custom.to||currentBusinessDate()}"></div></div></div>`:''}</div>
+  <div class="grid g4" style="margin-bottom:16px;"><div class="stat-card accent"><div class="label">Net Sales</div><div class="value small">${fmtMoney(f.netSales)}</div></div><div class="stat-card"><div class="label">Orders</div><div class="value small">${orders.length}</div></div><div class="stat-card"><div class="label">Gross Profit</div><div class="value small">${fmtMoney(f.grossProfit)}</div></div><div class="stat-card ${f.netProfit<0?'bad':'ok'}"><div class="label">NET PROFIT</div><div class="value small">${fmtMoney(f.netProfit)}</div></div></div>
+  <div class="panel" style="margin-bottom:16px;"><div class="panel-head"><h3>Sales by Business Day (Net Sales)</h3></div><div class="panel-body">${days.length?`<div style="display:flex;align-items:flex-end;gap:6px;height:140px;">${days.map(d=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;"><div style="width:100%;background:var(--ember);border-radius:3px 3px 0 0;height:${Math.max(3,byDay[d]/maxDay*110)}px;" title="${fmtMoney(byDay[d])}"></div><div class="faint" style="font-size:9.5px;writing-mode:vertical-rl;transform:rotate(180deg);height:34px;">${fmtDate(d).slice(0,6)}</div></div>`).join('')}</div>`:`<div class="empty">No sales in this period.</div>`}</div></div>
+  <div class="panel" style="margin-bottom:16px;"><div class="panel-head"><h3>Profit Calculation</h3></div><div class="panel-body"><table><tbody><tr><td>Gross Item Sales</td><td class="num">${fmtMoney(f.grossSales)}</td></tr><tr><td>Discounts</td><td class="num">− ${fmtMoney(f.discounts)}</td></tr><tr><td><b>Net Sales</b></td><td class="num"><b>${fmtMoney(f.netSales)}</b></td></tr><tr><td>Food Cost (COGS)</td><td class="num">− ${fmtMoney(f.cogs)}</td></tr><tr><td><b>Gross Profit</b></td><td class="num"><b>${fmtMoney(f.grossProfit)}</b></td></tr><tr><td>Platform Commissions</td><td class="num">− ${fmtMoney(f.commission)}</td></tr><tr><td>Operating Expenses</td><td class="num">− ${fmtMoney(f.expenses)}</td></tr><tr><td>Waste Cost</td><td class="num">− ${fmtMoney(f.waste)}</td></tr><tr><td>Prepared Cancellation Loss</td><td class="num">− ${fmtMoney(f.cancellationLoss)}</td></tr><tr><td><b>NET PROFIT</b></td><td class="num"><b>${fmtMoney(f.netProfit)}</b></td></tr></tbody></table></div></div>
+  <div class="grid g3"><div class="panel"><div class="panel-head"><h3>By Menu Item</h3></div><div class="tbl-wrap"><table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Gross Revenue</th></tr></thead><tbody>${itemRows.length?itemRows.map(([n,d])=>`<tr><td>${esc(n)}</td><td class="num">${d.qty}</td><td class="num">${fmtMoney(d.rev)}</td></tr>`).join(''):`<tr><td colspan="3" class="empty">No data.</td></tr>`}</tbody></table></div></div><div class="panel"><div class="panel-head"><h3>By Category</h3></div><div class="tbl-wrap"><table>${Object.entries(byCat).length?Object.entries(byCat).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`<tr><td>${esc(c)}</td><td class="num">${fmtMoney(v)}</td></tr>`).join(''):`<tr><td class="empty">No data.</td></tr>`}</table></div></div><div class="panel"><div class="panel-head"><h3>By Channel / Payment</h3></div><div class="panel-body" style="font-size:12.5px;"><div class="dim">Channel · Net Sales</div>${Object.entries(byChannel).map(([c,v])=>`<div class="tot-row"><span>${esc(c)}</span><span class="num">${fmtMoney(v)}</span></div>`).join('')||'<div class="empty">No data.</div>'}<div class="dim" style="margin:10px 0 4px;">Payment Method · Net Sales</div>${Object.entries(byPay).map(([c,v])=>`<div class="tot-row"><span>${esc(c)}</span><span class="num">${fmtMoney(v)}</span></div>`).join('')||'<div class="empty">No data.</div>'}</div></div></div>`;
 }
 
 /* ==================================================================
@@ -3849,38 +3772,20 @@ function packingSlipHTML(order){
 }
 function salesReportPeriodLabel(){
   const range=view.repRange||"month", custom=view.repCustom||{from:null,to:null};
-  if(range==="today") return "Today — "+fmtDate(todayISO());
-  if(range==="week") return "This Week — "+fmtDate(new Date(new Date(todayISO()+"T00:00:00").setDate(new Date(todayISO()+"T00:00:00").getDate()-7)).toISOString().slice(0,10))+" to "+fmtDate(todayISO());
-  if(range==="month") return "This Month — "+fmtDate(new Date(new Date(todayISO()+"T00:00:00").getFullYear(),new Date(todayISO()+"T00:00:00").getMonth(),1).toISOString().slice(0,10))+" to "+fmtDate(todayISO());
+  if(range==="today") return "Business Day — "+fmtDate(currentBusinessDate());
+  if(range==="yesterday"){const d=new Date(currentBusinessDate()+"T12:00:00");d.setDate(d.getDate()-1);return "Yesterday — "+fmtDate(localISODate(d));}
+  if(range==="week"){const t=currentBusinessDate(),d=new Date(t+"T12:00:00");d.setDate(d.getDate()-((d.getDay()+6)%7));return "This Week — "+fmtDate(localISODate(d))+" to "+fmtDate(t);}
+  if(range==="month"){const t=currentBusinessDate();return "This Month — "+fmtDate(t.slice(0,7)+"-01")+" to "+fmtDate(t);}
   if(custom.from&&custom.to) return "Custom Range — "+fmtDate(custom.from)+" to "+fmtDate(custom.to);
   return "Custom Range";
 }
 
 function salesReportData(){
-  const range=view.repRange||"month", custom=view.repCustom||{from:null,to:null};
-  const orders=state.orders.filter(o=>o.status!=="Cancelled" && !o.ownerName && inRange(o.date,range,custom));
+  const range=view.repRange||"month",custom=view.repCustom||{from:null,to:null};
+  const orders=financialPeriodOrders(range,custom),extras=financialPeriodExtras(range,custom),f=calculateProfitSummary(orders,extras);
   const byDay={},byItem={},byCat={},byChannel={},byPay={};
-  orders.forEach(o=>{
-    byDay[o.date]=(byDay[o.date]||0)+Number(o.total||0);
-    byChannel[o.channel]=(byChannel[o.channel]||0)+Number(o.total||0);
-    byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+Number(o.total||0);
-    (o.items||[]).forEach(it=>{
-      if(!byItem[it.name]) byItem[it.name]={qty:0,rev:0};
-      byItem[it.name].qty+=Number(it.qty||0); byItem[it.name].rev+=Number(it.price||0)*Number(it.qty||0);
-      const mi=getMenuItem(it.menuItemId),cat=mi?mi.category:"Other";
-      byCat[cat]=(byCat[cat]||0)+Number(it.price||0)*Number(it.qty||0);
-    });
-  });
-  const subtotal=orders.reduce((s,o)=>s+Number(o.subtotal||0),0);
-  const discounts=orders.reduce((s,o)=>s+Number(o.discountAmount||0),0);
-  const tax=orders.reduce((s,o)=>s+Number(o.taxAmount||0),0);
-  const service=orders.reduce((s,o)=>s+Number(o.serviceAmount||0),0);
-  const delivery=orders.reduce((s,o)=>s+Number(o.deliveryCharge||0),0);
-  const tips=orders.reduce((s,o)=>s+Number(o.tip||0),0);
-  const total=orders.reduce((s,o)=>s+Number(o.total||0),0);
-  const commission=orders.reduce((s,o)=>s+Number(o.commission||0),0);
-  const cogs=orders.reduce((s,o)=>s+Number(o.cogs||0),0);
-  return {orders,byDay,byItem,byCat,byChannel,byPay,subtotal,discounts,tax,service,delivery,tips,total,commission,cogs,grossProfit:total-cogs};
+  orders.forEach(o=>{const day=businessDateForRecord(o),sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));byDay[day]=(byDay[day]||0)+sale;byChannel[o.channel]=(byChannel[o.channel]||0)+sale;byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+sale;(o.items||[]).forEach(it=>{if(!byItem[it.name])byItem[it.name]={qty:0,rev:0};byItem[it.name].qty+=Number(it.qty||0);byItem[it.name].rev+=Number(it.price||0)*Number(it.qty||0);const mi=getMenuItem(it.menuItemId),cat=mi?mi.category:"Other";byCat[cat]=(byCat[cat]||0)+Number(it.price||0)*Number(it.qty||0);});});
+  return {orders,byDay,byItem,byCat,byChannel,byPay,...f};
 }
 
 function salesReportPrintHTML(){
@@ -3898,16 +3803,16 @@ function salesReportPrintHTML(){
     <hr>
     <table>
       <tr><td>Orders</td><td class="right">${d.orders.length}</td></tr>
-      <tr><td>Gross Subtotal</td><td class="right">${fmtMoney(d.subtotal)}</td></tr>
+      <tr><td>Gross Item Sales</td><td class="right">${fmtMoney(d.grossSales)}</td></tr>
       <tr><td>Discounts</td><td class="right">-${fmtMoney(d.discounts)}</td></tr>
-      <tr><td>Tax</td><td class="right">${fmtMoney(d.tax)}</td></tr>
-      <tr><td>Service Charges</td><td class="right">${fmtMoney(d.service)}</td></tr>
-      <tr><td>Delivery Charges</td><td class="right">${fmtMoney(d.delivery)}</td></tr>
-      <tr><td>Tips</td><td class="right">${fmtMoney(d.tips)}</td></tr>
-      <tr><td class="bold">TOTAL SALES</td><td class="right bold">${fmtMoney(d.total)}</td></tr>
+      <tr><td>Net Sales</td><td class="right">${fmtMoney(d.netSales)}</td></tr>
       <tr><td>Platform Commission</td><td class="right">-${fmtMoney(d.commission)}</td></tr>
       <tr><td>COGS</td><td class="right">-${fmtMoney(d.cogs)}</td></tr>
       <tr><td class="bold">GROSS PROFIT</td><td class="right bold">${fmtMoney(d.grossProfit)}</td></tr>
+      <tr><td>Operating Expenses</td><td class="right">-${fmtMoney(d.expenses)}</td></tr>
+      <tr><td>Waste Cost</td><td class="right">-${fmtMoney(d.waste)}</td></tr>
+      <tr><td>Prepared Cancellation Loss</td><td class="right">-${fmtMoney(d.cancellationLoss)}</td></tr>
+      <tr><td class="bold">NET PROFIT</td><td class="right bold">${fmtMoney(d.netProfit)}</td></tr>
     </table>
     <hr>
     <div class="bold">SALES BY DAY</div>
@@ -3934,7 +3839,17 @@ function exportSalesSummaryCSV(){
   const d=salesReportData();
   const rows=[
     ["Report Type","Name","Quantity","Sales"],
-    ["Report Period",salesReportPeriodLabel(),"",""]
+    ["Report Period",salesReportPeriodLabel(),"",""],
+    ["Financial Summary","Gross Item Sales","",Number(d.grossSales||0).toFixed(2)],
+    ["Financial Summary","Discounts","",Number(d.discounts||0).toFixed(2)],
+    ["Financial Summary","Net Sales","",Number(d.netSales||0).toFixed(2)],
+    ["Financial Summary","COGS","",Number(d.cogs||0).toFixed(2)],
+    ["Financial Summary","Gross Profit","",Number(d.grossProfit||0).toFixed(2)],
+    ["Financial Summary","Platform Commission","",Number(d.commission||0).toFixed(2)],
+    ["Financial Summary","Operating Expenses","",Number(d.expenses||0).toFixed(2)],
+    ["Financial Summary","Waste Cost","",Number(d.waste||0).toFixed(2)],
+    ["Financial Summary","Prepared Cancellation Loss","",Number(d.cancellationLoss||0).toFixed(2)],
+    ["Financial Summary","NET PROFIT","",Number(d.netProfit||0).toFixed(2)]
   ];
   Object.entries(d.byDay).sort((a,b)=>a[0].localeCompare(b[0])).forEach(([date,total])=>{
     rows.push(["Sales by Day",date,"",Number(total||0).toFixed(2)]);
@@ -3975,30 +3890,10 @@ function previewSalesReport(){
 }
 
 function plPrintHTML(){
-  const range=view.plRange, custom=view.plCustom;
-  const orders = state.orders.filter(o=>o.status!=="Cancelled" && !o.ownerName && inRange(o.date,range,custom));
-  const expenses = state.expenses.filter(e=>inRange(e.date,range,custom));
-  const grossSales = orders.reduce((s,o)=>s+o.subtotal,0);
-  const discounts = orders.reduce((s,o)=>s+o.discountAmount,0);
-  const netSales = grossSales-discounts;
-  const cogs = orders.reduce((s,o)=>s+(o.cogs||0),0);
-  const grossProfit = netSales-cogs;
-  const commission = orders.reduce((s,o)=>s+o.commission,0);
-  const opex = 0;
-  const netProfit = grossProfit-commission;
-  return `
-  <div class="center bold" style="font-size:14px;">${esc(state.settings.restaurantName)}</div>
-  <div class="center">Profit &amp; Loss Report — ${range}</div>
-  <hr>
-  <table>
-  <tr><td>Gross Sales</td><td class="right">${fmtMoney(grossSales)}</td></tr>
-  <tr><td>Discounts</td><td class="right">-${fmtMoney(discounts)}</td></tr>
-  <tr><td class="bold">Net Sales</td><td class="right bold">${fmtMoney(netSales)}</td></tr>
-  <tr><td>COGS</td><td class="right">-${fmtMoney(cogs)}</td></tr>
-  <tr><td class="bold">Gross Profit</td><td class="right bold">${fmtMoney(grossProfit)}</td></tr>
-  <tr><td>Commissions</td><td class="right">-${fmtMoney(commission)}</td></tr>
-  <tr><td class="bold">NET PROFIT</td><td class="right bold">${fmtMoney(netProfit)}</td></tr>
-  </table>`;
+  const range=view.plRange||"today",custom=view.plCustom||{from:null,to:null};
+  const orders=financialPeriodOrders(range,custom),extras=financialPeriodExtras(range,custom),f=calculateProfitSummary(orders,extras);
+  return `<div class="center bold" style="font-size:14px;">${esc(state.settings.restaurantName)}</div><div class="center">Profit &amp; Loss Report — ${esc(range)}</div><hr><table>
+  <tr><td>Gross Item Sales</td><td class="right">${fmtMoney(f.grossSales)}</td></tr><tr><td>Discounts</td><td class="right">-${fmtMoney(f.discounts)}</td></tr><tr><td class="bold">Net Sales</td><td class="right bold">${fmtMoney(f.netSales)}</td></tr><tr><td>COGS</td><td class="right">-${fmtMoney(f.cogs)}</td></tr><tr><td class="bold">Gross Profit</td><td class="right bold">${fmtMoney(f.grossProfit)}</td></tr><tr><td>Platform Commissions</td><td class="right">-${fmtMoney(f.commission)}</td></tr><tr><td>Operating Expenses</td><td class="right">-${fmtMoney(f.expenses)}</td></tr><tr><td>Waste Cost</td><td class="right">-${fmtMoney(f.waste)}</td></tr><tr><td>Prepared Cancellation Loss</td><td class="right">-${fmtMoney(f.cancellationLoss)}</td></tr><tr><td class="bold">NET PROFIT</td><td class="right bold">${fmtMoney(f.netProfit)}</td></tr></table>`;
 }
 
 /* ==================================================================
@@ -4051,7 +3946,7 @@ function bindGlobalEvents(){
     view.nav=target;
     // Always reload the persisted database state when opening Order History.
     // This prevents an older browser tab from displaying a stale orders array.
-    if(target==='orders' || target==='credits' || target==='crm'){
+    if(target==='orders' || target==='credits'){
       clearTimeout(serverSaveTimer);
       render();
       const ok=await loadState();
@@ -4110,7 +4005,6 @@ function bindGlobalEvents(){
 
   if(view.nav==="pos") bindPOSEvents(app);
   if(view.nav==="orders") bindOrdersEvents(app);
-  if(view.nav==="crm") bindCRMEvents(app);
   if(view.nav==="settlements") bindPlatformSettlementEvents(app);
   if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow") bindMoneyFlowEvents(app);
   if(view.nav==="credits") bindCreditEvents(app);
@@ -4289,7 +4183,7 @@ function renderPOS(){
         ${String(opts.channel||'').toLowerCase()==='foodpanda'?`<div class="field"><label>Foodpanda Platform Order Number *</label><input type="text" id="posPlatformOrderNumber" value="${esc(o.platformOrderNumber||'')}" placeholder="Enter Foodpanda order number" required></div>`:''}
         ${o.ownerName==='PR'?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">PR package: only the food cost (manual Cost of Product, not selling price) is split 50/50 and added to both owners' records. It is not counted as a sale.</div>`:o.ownerName?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">Owner orders are not counted as sales; only the entered product cost is recorded.</div>`:''}
         <div class="field-row">
-          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" list="posCustomerList" value="${esc(o.customerName||'')}" placeholder="Search or enter customer"><datalist id="posCustomerList">${(state.customers||[]).map(c=>`<option value="${esc(crmPickerLabel(c))}"></option>`).join('')}</datalist></div>
+          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" value="${esc(o.customerName||'')}" placeholder="Optional"></div>
           <div class="field"><label>Phone</label><input type="tel" id="posCustPhone" value="${esc(o.customerPhone||'')}" placeholder="Optional"></div>
         </div>
         <div class="field"><label>Delivery Address</label><input type="text" id="posAddress" value="${esc(o.address||'')}" placeholder="Optional"></div>
@@ -4440,36 +4334,6 @@ function bindPOSEvents(app){
   };
   bind('posPlatformOrderNumber','platformOrderNumber');
   bind('posCustName','customerName'); bind('posCustPhone','customerPhone');
-  const posCustomerName=document.getElementById('posCustName');
-  const posCustomerPhone=document.getElementById('posCustPhone');
-  const fillExistingCustomer=(match)=>{
-    if(!match)return;
-    view.posOrder.customerId=match.id;
-    view.posOrder.customerName=match.name||view.posOrder.customerName||'';
-    view.posOrder.customerPhone=match.phone||view.posOrder.customerPhone||'';
-    view.posOrder.address=match.address||view.posOrder.address||'';
-    render();
-  };
-  if(posCustomerName) posCustomerName.onchange=()=>{
-    const typed=posCustomerName.value;
-    // A suggestion ("Name · phone") identifies one customer exactly.
-    let match=(state.customers||[]).find(c=>crmPickerLabel(c)===typed.trim());
-    // A plain name only auto-fills when exactly one customer has that name.
-    if(!match){
-      const key=crmNameKey(typed);
-      const same=key?(state.customers||[]).filter(c=>crmNameKey(c.name)===key):[];
-      if(same.length===1) match=same[0];
-      else if(same.length>1) toast(same.length+' customers are named '+typed.trim()+'. Pick one from the list or enter the phone number.');
-    }
-    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerName=typed;}
-    if(!match) render();
-  };
-  if(posCustomerPhone) posCustomerPhone.onchange=()=>{
-    const key=crmPhoneKey(posCustomerPhone.value);
-    const match=key?(state.customers||[]).find(c=>crmPhoneKey(c.phone)===key):null;
-    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerPhone=posCustomerPhone.value;}
-    if(!match) render();
-  };
   bind('posOwner','ownerName');
   const ownerEl=document.getElementById('posOwner');
   if(ownerEl) ownerEl.onchange=()=>{
@@ -4525,7 +4389,7 @@ async function placeOrder(){
   const order = {
     id:uid('ord'), orderNumber:nextOrderNumber(), date:enteredOrderDate, time:enteredOrderTime,
     enteredAt:new Date().toISOString(), entryType:(enteredOrderDate!==todayISO()?'Backdated':'POS'),
-    channel:opts.channel, platformOrderNumber:String(o.platformOrderNumber||'').trim(), ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerId:o.customerId||"", customerName:o.customerName||"", customerPhone:o.customerPhone||"",
+    channel:opts.channel, platformOrderNumber:String(o.platformOrderNumber||'').trim(), ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerName:o.customerName||"", customerPhone:o.customerPhone||"",
     address:o.address||"", notes:o.notes||"", paymentMethod:(isOwnerOrder||isPROrder)?"Owner / No Charge":(o.paymentMethod||"Cash"),
     items: cart.map(l=>{
       const d=l.dealId?getDeal(l.dealId):null;
@@ -4559,7 +4423,6 @@ async function placeOrder(){
       order.prShare=prShare;
       order.ownerCost=prTotalValue;
     }
-    crmUpsertFromOrder(order);
     state.orders.unshift(order);
     if(order.paymentMethod==="Credit"){state.credits||=[];state.credits.unshift({id:uid('credit'),orderId:String(order.id),orderNumber:order.orderNumber,name:String(order.customerName||'').trim(),phone:String(order.customerPhone||''),reference:String(order.notes||''),createdDate:order.date,createdTime:order.time,amount:Number(order.total)||0,paid:0,balance:Number(order.total)||0,payments:[]});}
     const savedCart=JSON.parse(JSON.stringify(view.posCart));
@@ -4649,6 +4512,62 @@ async function deleteOrder(id){
   }
 }
 
+/* Cancel an order while preserving its food cost as a recorded loss when it was already prepared. */
+async function cancelOrder(id, prepared){
+  const order=(state.orders||[]).find(o=>String(o.id)===String(id));
+  if(!order){toast("Order not found. Refresh Order History and try again.");return;}
+  if(order.status==="Cancelled"){toast("This order is already cancelled.");return;}
+  const orderNumber=order.orderNumber||("Order "+order.id);
+  const prompt=prepared
+    ? `Cancel ${orderNumber} as PREPARED / FOOD WASTED?\\n\\nThe order will be marked Cancelled. Ingredients will NOT be restocked because the food has already been prepared. Its product/ingredient cost will be recorded as a cancellation loss.`
+    : `Cancel ${orderNumber} as NOT PREPARED?\\n\\nThe order will be marked Cancelled and deducted ingredients will be returned to inventory.`;
+  if(!confirm(prompt)) return;
+
+  const previousState=JSON.stringify(state);
+  if(serverSaveTimer){clearTimeout(serverSaveTimer);serverSaveTimer=null;}
+  try{
+    if(prepared){
+      // Keep the COGS snapshot saved when the order was accepted. Only older
+      // records without a COGS value need a fallback calculation.
+      if(order.cogs===undefined || order.cogs===null || order.cogs===""){
+        order.cogs=computeOrderCOGS(order);
+      }
+      order.cancellationType="prepared";
+      order.cancellationCost=Math.max(0,Number(order.cogs)||0);
+      order.cancellationDate=todayISO();
+      order.cancellationTime=nowTimeStr();
+      order.cancellationNote="Food prepared; customer cancelled; recorded as food loss.";
+      // Deliberately do not call restoreInventoryForOrder().
+    }else{
+      if(order.inventoryDeducted) restoreInventoryForOrder(order);
+      order.cancellationType="not_prepared";
+      order.cancellationCost=0;
+      order.cancellationDate=todayISO();
+      order.cancellationTime=nowTimeStr();
+      order.cancellationNote="Not prepared; ingredients restocked.";
+    }
+    order.status="Cancelled";
+    render();
+    const saved=await persist(false);
+    if(!saved){
+      state=JSON.parse(previousState);
+      render();
+      toast(`Could not cancel ${orderNumber}. Database save failed; the order was restored.`);
+      return;
+    }
+    closeModal();
+    render();
+    toast(prepared
+      ? `${orderNumber} cancelled. Food loss recorded: ${fmtMoney(order.cancellationCost)}`
+      : `${orderNumber} cancelled and deducted ingredients restocked.`);
+  }catch(err){
+    state=JSON.parse(previousState);
+    render();
+    console.error("Order cancellation failed:",err);
+    toast(`Could not cancel ${orderNumber}. The order was restored.`);
+  }
+}
+
 /* ---- Order modal / history ---- */
 function openOrderModal(id){
   const order = (state.orders||[]).find(o=>String(o.id)===String(id));
@@ -4661,12 +4580,10 @@ function openOrderModal(id){
       wrap.querySelector('#modalCancelClose').onclick=closeModal;
       wrap.querySelector('#reprintReceiptBtn').onclick=()=>printDoc(receiptHTML(order));
       wrap.querySelector('#reprintKotBtn').onclick=()=>printDoc(kotHTML(order));
-      const cancelBtn = wrap.querySelector('[data-cancel-order]');
-      if(cancelBtn) cancelBtn.onclick=()=>{
-        if(!confirm("Cancel this order and restock ingredients?")) return;
-        mutate(()=>{ if(order.inventoryDeducted) restoreInventoryForOrder(order); order.status="Cancelled"; });
-        closeModal(); toast("Order cancelled and inventory restored");
-      };
+      const preparedCancelBtn=wrap.querySelector('[data-cancel-prepared-order]');
+      if(preparedCancelBtn) preparedCancelBtn.onclick=()=>cancelOrder(id,true);
+      const unpreparedCancelBtn=wrap.querySelector('[data-cancel-unprepared-order]');
+      if(unpreparedCancelBtn) unpreparedCancelBtn.onclick=()=>cancelOrder(id,false);
       const deleteBtn = wrap.querySelector('[data-delete-order]');
       if(deleteBtn) deleteBtn.onclick=()=>deleteOrder(id);
     }
@@ -5568,7 +5485,7 @@ function bindReportsEvents(app){
   app.querySelectorAll('[data-rep-range]').forEach(el=>el.onclick=()=>{
     view.repRange=el.getAttribute('data-rep-range');
     if(view.repRange==="custom" && (!view.repCustom?.from || !view.repCustom?.to)){
-      const t=todayISO(); view.repCustom={from:t,to:t};
+      const t=currentBusinessDate(); view.repCustom={from:t,to:t};
     }
     render();
   });
