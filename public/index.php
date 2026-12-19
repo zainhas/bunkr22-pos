@@ -1,20 +1,57 @@
 <?php
 declare(strict_types=1);
 
-const DB_HOST = '127.0.0.1';
-const DB_NAME = 'bunkr22_pos';
-const DB_USER = 'root';
-const DB_PASS = '';
+// XAMPP defaults are retained for local testing. Railway can supply DB_*,
+// MYSQL* or DATABASE_URL variables without changing this file.
+$databaseUrl = trim((string)(getenv('DATABASE_URL') ?: ''));
+$dbUrl = $databaseUrl !== '' ? (parse_url($databaseUrl) ?: []) : [];
+$urlDatabase = trim(ltrim((string)($dbUrl['path'] ?? ''), '/'));
+$configuredDatabase = trim((string)(getenv('DB_NAME') ?: getenv('MYSQLDATABASE') ?: $urlDatabase));
+// Always fall back to the original XAMPP database if no non-empty name is configured.
+if ($configuredDatabase === '') $configuredDatabase = 'bunkr22_pos';
+define('DB_HOST', (string)(getenv('DB_HOST') ?: getenv('MYSQLHOST') ?: ($dbUrl['host'] ?? '127.0.0.1')));
+define('DB_PORT', (string)(getenv('DB_PORT') ?: getenv('MYSQLPORT') ?: ($dbUrl['port'] ?? '3306')));
+define('DB_NAME', $configuredDatabase);
+define('DB_USER', (string)(getenv('DB_USER') ?: getenv('MYSQLUSER') ?: (isset($dbUrl['user']) ? rawurldecode($dbUrl['user']) : 'root')));
+define('DB_PASS', (string)(getenv('DB_PASS') ?: getenv('MYSQLPASSWORD') ?: (isset($dbUrl['pass']) ? rawurldecode($dbUrl['pass']) : '')));
+
+// Temporary password gate until Clerk is added. Only active when both
+// BASIC_AUTH_USER and BASIC_AUTH_PASSWORD are set; locally it does nothing.
+(function (): void {
+    $user = (string)(getenv('BASIC_AUTH_USER') ?: '');
+    $pass = (string)(getenv('BASIC_AUTH_PASSWORD') ?: '');
+    if ($user === '' || $pass === '') return;
+    $givenUser = (string)($_SERVER['PHP_AUTH_USER'] ?? '');
+    $givenPass = (string)($_SERVER['PHP_AUTH_PW'] ?? '');
+    if (hash_equals($user, $givenUser) && hash_equals($pass, $givenPass)) return;
+    header('WWW-Authenticate: Basic realm="Bunkr22 POS", charset="UTF-8"');
+    http_response_code(401);
+    echo 'Authentication required.';
+    exit;
+})();
 
 function db(): PDO {
     static $pdo = null;
     if ($pdo instanceof PDO) return $pdo;
-    $pdo = new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
+    $pdo = new PDO('mysql:host='.DB_HOST.';port='.DB_PORT.';dbname='.DB_NAME.';charset=utf8mb4', DB_USER, DB_PASS, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
     return $pdo;
+}
+
+// Create the tables on first run against an empty database (e.g. a new
+// Railway MySQL). Does nothing when app_state already exists.
+function ensure_schema(PDO $pdo): void {
+    try { $pdo->query("SELECT 1 FROM app_state LIMIT 1"); return; }
+    catch (PDOException $e) { if ((string)$e->getCode() !== '42S02') throw $e; }
+    $file = __DIR__.'/../db/schema.sql';
+    if (!is_file($file)) throw new RuntimeException('Database tables are missing and db/schema.sql was not found.');
+    $sql = preg_replace('/^\s*--.*$/m', '', (string)file_get_contents($file));
+    foreach (explode(';', (string)$sql) as $statement) {
+        if (trim($statement) !== '') $pdo->exec($statement);
+    }
 }
 
 function json_response(bool $ok, $state = null, string $error = ''): never {
@@ -77,7 +114,7 @@ $action=$_GET['action']??'';
 if($action!==''){
     try{
         $pdo=db();
-        $pdo->query("SELECT 1 FROM app_state LIMIT 1");
+        ensure_schema($pdo);
         if($action==='health') json_response(true,['php'=>PHP_VERSION,'database'=>DB_NAME,'connected'=>true]);
         if($action==='state'){
             $r=$pdo->query("SELECT state_json FROM app_state WHERE state_key='main' LIMIT 1")->fetch();
@@ -107,6 +144,7 @@ if($action!==''){
             json_response(true,$state);
         }
         if($action==='reset_state'){
+            if($_SERVER['REQUEST_METHOD']!=='POST') throw new RuntimeException('POST required.');
             $pdo->exec("DELETE FROM app_state WHERE state_key='main'"); json_response(true,null);
         }
         throw new RuntimeException('Unknown API action.');
@@ -454,6 +492,17 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
 
 
 .owner-order-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:var(--accent-glow);color:var(--accent);border:1px solid rgba(216,255,79,.28);font-size:10px;font-weight:800;}
+
+.crm-toolbar{display:grid;grid-template-columns:minmax(220px,1fr) 190px auto;gap:10px;align-items:end;width:100%;}
+.crm-profile-head{display:flex;align-items:center;gap:13px;}
+.crm-avatar{width:46px;height:46px;border-radius:13px;background:var(--ember-glow);border:1px solid rgba(255,106,42,.3);display:grid;place-items:center;color:#ff9568;font-size:18px;font-weight:900;}
+.crm-kpi{font-size:11px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.6px;}
+.crm-kpi-value{font-size:21px;font-weight:850;margin-top:4px;}
+.crm-segment{display:inline-flex;padding:3px 8px;border-radius:99px;font-size:10px;font-weight:800;background:#24242b;color:var(--text-dim);border:1px solid var(--border);}
+.crm-segment.vip{color:var(--accent);border-color:rgba(216,255,79,.3);background:var(--accent-glow);}
+.crm-segment.new{color:#8cc6f0;border-color:rgba(90,160,230,.3);background:rgba(90,160,230,.1);}
+.crm-segment.inactive{color:var(--warn);border-color:rgba(242,193,78,.3);background:var(--warn-glow);}
+@media(max-width:760px){.crm-toolbar{grid-template-columns:1fr;}}
 
 /* ---------- Dedicated touch-first mobile layout ---------- */
 body.device-mobile{font-size:16px;line-height:1.5;}
@@ -825,9 +874,10 @@ function migrateState(){
   });
   if(!state.menuCategories.length) state.menuCategories=["Uncategorized"];
   if(!state.menuCategories.includes("DEALS")) state.menuCategories.push("DEALS");
-  state.orders ||= []; state.platformSettlements ||= []; state.credits ||= []; state.purchases ||= []; state.expenses ||= []; state.moneyMovements ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
+  state.customers ||= []; state.orders ||= []; state.platformSettlements ||= []; state.credits ||= []; state.purchases ||= []; state.expenses ||= []; state.moneyMovements ||= []; state.waste ||= []; state.stockMovements ||= []; state.productionRecipes ||= []; state.productionLogs ||= []; state.shifts ||= []; state.ownerPayments ||= [];
   // Owner orders are identified on each order; old orders remain normal sales.
   state.orders.forEach(o=>{ if(o.ownerName==null) o.ownerName=""; if(o.ownerCost==null) o.ownerCost=Number(o.cogs)||0; if(o.status!=="Cancelled") o.status="Accepted"; });
+  syncCustomersFromOrders();
   rebuildInventoryCostsFromPurchases();
   state.settings ||= {};
   const s=state.settings;
@@ -907,6 +957,8 @@ function resetCurrentPage(){
     view.dashboardCustom={from:null,to:null};
   }else if(view.nav==="orders"){
     view.ordersFilter={};
+  }else if(view.nav==="crm"){
+    view.crmSearch=""; view.crmSegment="All";
   }else if(view.nav==="ownerOrders"){
     view.ownerFilter="All";
   }else if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow"){
@@ -1249,6 +1301,7 @@ function render(){
 function svgIcon(name){
   const icons = {
     dashboard:'<path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z" fill="none" stroke="currentColor" stroke-width="1.6"/>',
+    customers:'<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 20c.4-3.2 2.4-5 6-5s5.6 1.8 6 5M16 5.2a3.1 3.1 0 0 1 0 5.8M17 15c2.3.4 3.6 2 4 5" fill="none" stroke="currentColor" stroke-width="1.6"/>',
     pos:'<rect x="3" y="4" width="18" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 20h8M12 17v3" stroke="currentColor" stroke-width="1.6"/>',
     kot:'<path d="M6 2h9l3 3v17H6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 9h6M9 12h6M9 15h4" stroke="currentColor" stroke-width="1.4"/>',
     menu:'<path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.6"/>',
@@ -1276,6 +1329,7 @@ function sidebarHTML(){
     {k:"dashboard",label:"Dashboard",icon:"dashboard"},
     {k:"pos",label:"New Order / POS",icon:"pos"},
     {k:"orders",label:"Order History",icon:"orders",badge:pendingCount},
+    {k:"crm",label:"Customer CRM",icon:"customers"},
     {k:"ownerOrders",label:"Owner Orders",icon:"orders"},
     {k:"settlements",label:"Foodpanda Settlement",icon:"pl"},
     {k:"moneyFlow",label:"Money Flow",icon:"pl"},
@@ -1324,6 +1378,7 @@ function topbarHTML(){
     dashboard:["Dashboard","Live snapshot of today's operation"],
     pos:["New Order","Build an order and send it to the kitchen"],
     orders:["Order History","Every order, searchable and reprintable"],
+    crm:["Customer CRM","Customer profiles, loyalty, order history and spending insights"],
     ownerOrders:["Owner Orders","Free owner orders and their actual food cost"],
     settlements:["Foodpanda Settlement","Record only Foodpanda payouts received"],
     moneyFlow:["Money Flow","Track cash and bank receipts, spending, transfers and balances together"],
@@ -1365,6 +1420,7 @@ function viewHTML(){
     case "dashboard": return renderDashboard();
     case "pos": return renderPOS();
     case "orders": return renderOrders();
+    case "crm": return renderCRM();
     case "ownerOrders": return renderOwnerOrders();
     case "settlements": return renderPlatformSettlements();
     case "moneyFlow":
@@ -1420,9 +1476,15 @@ function bindCreditEvents(app){
    const key=btn.dataset.deleteCreditAccount;
    const account=creditAccounts().find(a=>a.key===key);
    if(!account)return;
-   const message=`Permanently delete the credit account for ${account.name}${account.phone?' ('+account.phone+')':''}?\n\nThis will delete ${account.records.length} credit record(s), including payment history, and remove the account's outstanding balance of ${fmtMoney(account.balance)} from the Credit section. This cannot be undone.\n\nThe original POS orders will NOT be deleted.`;
+   // Payments already received into Cash/Bank are real money: keep them in
+   // Money Flow (as manual receipts) so balances do not change retroactively.
+   const received=account.records.flatMap(c=>(c.payments||[]).filter(p=>Number(p.amount)>0&&['Cash','Bank'].includes(p.receivingAccount)));
+   const receivedTotal=received.reduce((sum,p)=>sum+Number(p.amount||0),0);
+   const message=`Permanently delete the credit account for ${account.name}${account.phone?' ('+account.phone+')':''}?\n\nThis will delete ${account.records.length} credit record(s), including payment history, and remove the account's outstanding balance of ${fmtMoney(account.balance)} from the Credit section. This cannot be undone.\n\n${received.length?`Payments already received (${fmtMoney(receivedTotal)}) stay in Money Flow, so Cash and Bank balances do not change.\n\n`:''}The original POS orders will NOT be deleted.`;
    if(!confirm(message))return;
    mutate(()=>{
+     state.moneyMovements||=[];
+     received.forEach(p=>state.moneyMovements.unshift({id:uid('money'),date:p.date,amount:Number(p.amount),account:p.receivingAccount,toAccount:'',description:`Credit collection — ${account.name} (credit account deleted)`,type:'receipt',direction:'in'}));
      state.credits=(state.credits||[]).filter(c=>creditAccountKey(c)!==key);
      if(view.creditAccountFilter===key)view.creditAccountFilter='';
    });
@@ -1868,6 +1930,241 @@ function canFulfil(menuItem, qty){
     const need = convert(line.qty*qty, line.unit, ing.unit);
     return ing.currentStock >= need;
   });
+}
+
+
+/* ==================================================================
+   CUSTOMER CRM — customer master records linked to POS order history
+================================================================== */
+function crmPhoneKey(phone){ return String(phone||'').replace(/\D/g,''); }
+function crmNameKey(name){ return String(name||'').trim().toLowerCase().replace(/\s+/g,' '); }
+function crmCustomerKey(name,phone){
+  const p=crmPhoneKey(phone);
+  return p ? 'phone:'+p : (crmNameKey(name) ? 'name:'+crmNameKey(name) : '');
+}
+// How a customer appears in the POS suggestions. The phone tells apart
+// customers who share a name.
+function crmPickerLabel(c){ const n=String(c?.name||'').trim(), ph=String(c?.phone||'').trim(); return ph?n+' · '+ph:n; }
+function crmIsCustomerOrder(o){
+  return !!o && !String(o.ownerName||'').trim() && o.orderType!=='PR' &&
+    (!!String(o.customerName||'').trim() || !!crmPhoneKey(o.customerPhone));
+}
+// Customer lookup indexes. Built once per sync so matching stays fast as the
+// order history grows (the old version compared every order with every customer).
+function crmIndexAdd(idx,c){
+  idx.byId.set(String(c.id),c);
+  const p=crmPhoneKey(c.phone), n=crmNameKey(c.name);
+  if(p){ if(!idx.byPhone.has(p)) idx.byPhone.set(p,c); }
+  else if(n && !idx.byNameNoPhone.has(n)) idx.byNameNoPhone.set(n,c);
+}
+function crmBuildIndex(){
+  const idx={byId:new Map(),byPhone:new Map(),byNameNoPhone:new Map()};
+  (state.customers||[]).forEach(c=>crmIndexAdd(idx,c));
+  return idx;
+}
+// Matching rules:
+//  1. An order already linked to a customer (chosen at the POS) keeps that link.
+//  2. An order with a phone number matches only the customer with that phone.
+//  3. An order without a phone matches only a name-only customer with the same
+//     name.
+// Name-only and phone customers are never merged automatically, so different
+// people who share a name (e.g. "Ali") stay separate. To merge, pick the
+// customer at the POS or add the phone in the CRM.
+function crmUpsertFromOrder(order,idx){
+  if(!crmIsCustomerOrder(order)) return null;
+  state.customers ||= [];
+  idx ||= crmBuildIndex();
+  const phoneKey=crmPhoneKey(order.customerPhone), nameKey=crmNameKey(order.customerName);
+  if(!phoneKey && !nameKey) return null;
+  let c=order.customerId ? idx.byId.get(String(order.customerId)) : null;
+  if(!c) c=phoneKey ? idx.byPhone.get(phoneKey) : idx.byNameNoPhone.get(nameKey);
+  if(!c){
+    c={id:uid('cust'),name:String(order.customerName||'').trim()||'Customer',phone:String(order.customerPhone||'').trim(),
+      address:String(order.address||'').trim(),notes:'',createdAt:order.enteredAt||new Date().toISOString(),source:'POS'};
+    state.customers.push(c);
+    crmIndexAdd(idx,c);
+  }else{
+    if(!c.name || c.name==='Customer') c.name=String(order.customerName||'').trim()||c.name;
+    if(!c.phone && String(order.customerPhone||'').trim()){
+      const oldNameKey=crmNameKey(c.name);
+      c.phone=String(order.customerPhone).trim();
+      if(idx.byNameNoPhone.get(oldNameKey)===c) idx.byNameNoPhone.delete(oldNameKey);
+      if(phoneKey && !idx.byPhone.has(phoneKey)) idx.byPhone.set(phoneKey,c);
+    }
+    if(!c.address && order.address) c.address=String(order.address).trim();
+  }
+  order.customerId=c.id;
+  return c;
+}
+function syncCustomersFromOrders(){
+  if(!state) return;
+  state.customers ||= [];
+  state.settings ||= {};
+  const idx=crmBuildIndex();
+  // One-time repair for data saved by the first CRM version, which attached
+  // orders without a phone to any same-named customer who had one.
+  if(state.settings.crmMatchVersion!==2){
+    (state.orders||[]).forEach(o=>{
+      if(!o.customerId || crmPhoneKey(o.customerPhone)) return;
+      const linked=idx.byId.get(String(o.customerId));
+      if(linked && crmPhoneKey(linked.phone)) o.customerId='';
+    });
+    state.settings.crmMatchVersion=2;
+  }
+  (state.orders||[]).slice().reverse().forEach(o=>crmUpsertFromOrder(o,idx));
+}
+// Group customer orders once, so each customer's stats are a lookup, not a scan.
+function crmOrderIndex(){
+  const byCustomerId=new Map(), byKey=new Map(), position=new Map(), when=new Map();
+  (state.orders||[]).forEach((o,i)=>{
+    if(!crmIsCustomerOrder(o)) return;
+    position.set(o,i); when.set(o,orderDateTimeValue(o));
+    if(o.customerId){ const k=String(o.customerId); if(!byCustomerId.has(k)) byCustomerId.set(k,[]); byCustomerId.get(k).push(o); }
+    const key=crmCustomerKey(o.customerName,o.customerPhone);
+    if(key){ if(!byKey.has(key)) byKey.set(key,[]); byKey.get(key).push(o); }
+  });
+  return {byCustomerId,byKey,position,when};
+}
+function crmCustomerStats(customer,index){
+  index ||= crmOrderIndex();
+  const seen=new Set(), orders=[];
+  const add=o=>{ if(!seen.has(o)){ seen.add(o); orders.push(o); } };
+  if(customer.id) (index.byCustomerId.get(String(customer.id))||[]).forEach(add);
+  (index.byKey.get(crmCustomerKey(customer.name,customer.phone))||[]).forEach(add);
+  orders.sort((a,b)=>(index.when.get(b)-index.when.get(a)) || (index.position.get(a)-index.position.get(b)));
+  const valid=orders.filter(o=>o.status!=='Cancelled');
+  const spend=valid.reduce((sum,o)=>sum+(Number(o.total)||0),0);
+  const first=valid.length?valid[valid.length-1]:null;
+  const last=valid[0]||null;
+  const itemCounts={};
+  valid.forEach(o=>(o.items||[]).forEach(i=>{
+    const name=String(i.name||'Item');
+    itemCounts[name]=(itemCounts[name]||0)+(Number(i.qty)||0);
+  }));
+  const topItems=Object.entries(itemCounts).map(([name,qty])=>({name,qty})).sort((a,b)=>b.qty-a.qty).slice(0,5);
+  const days=last?Math.floor((Date.now()-orderDateTimeValue(last))/86400000):99999;
+  let segment='New';
+  if(valid.length>=10 || spend>=25000) segment='VIP';
+  else if(days>60 && valid.length) segment='Inactive';
+  else if(valid.length>=2) segment='Regular';
+  return {orders,valid,spend,first,last,days,average:valid.length?spend/valid.length:0,topItems,segment};
+}
+function crmAllCustomers(){
+  syncCustomersFromOrders();
+  const index=crmOrderIndex();
+  return (state.customers||[]).map(c=>({customer:c,...crmCustomerStats(c,index)}))
+    .sort((a,b)=>orderDateTimeValue(b.last||{})-orderDateTimeValue(a.last||{}));
+}
+function renderCRM(){
+  const all=crmAllCustomers();
+  const q=String(view.crmSearch||'').trim().toLowerCase();
+  const seg=view.crmSegment||'All';
+  const rows=all.filter(x=>{
+    const hay=[x.customer.name,x.customer.phone,x.customer.address,x.customer.notes].join(' ').toLowerCase();
+    return (!q||hay.includes(q)) && (seg==='All'||x.segment===seg);
+  });
+  const active=all.filter(x=>x.valid.length && x.days<=60).length;
+  const returning=all.filter(x=>x.valid.length>=2).length;
+  const totalSpend=all.reduce((n,x)=>n+x.spend,0);
+  const returningSpend=all.filter(x=>x.valid.length>=2).reduce((n,x)=>n+x.spend,0);
+  const acquisitionMonths=[];
+  for(let offset=5;offset>=0;offset--){
+    const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-offset);
+    const key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+    acquisitionMonths.push({key,label:d.toLocaleDateString(undefined,{month:'short',year:'2-digit'}),count:all.filter(x=>x.first&&String(x.first.date||'').slice(0,7)===key).length});
+  }
+  const maxAcq=Math.max(1,...acquisitionMonths.map(x=>x.count));
+  const top=all.slice().sort((a,b)=>b.spend-a.spend).slice(0,5);
+  return `
+  <div class="grid g4">
+    <div class="stat-card accent"><div class="label">Total Customers</div><div class="value">${all.length}</div><div class="sub">Unique phone numbers / customer names</div></div>
+    <div class="stat-card ok"><div class="label">Returning Customers</div><div class="value">${all.length?fmtNum(returning/all.length*100,1)+'%':'0%'}</div><div class="sub">${returning} customers with 2+ non-cancelled orders</div></div>
+    <div class="stat-card"><div class="label">Customer Revenue</div><div class="value small">${fmtMoney(totalSpend)}</div><div class="sub">Excludes cancelled and owner / PR orders</div></div>
+    <div class="stat-card"><div class="label">Active in Last 60 Days</div><div class="value">${active}</div><div class="sub">Customers with a recent order</div></div>
+  </div>
+  <div class="grid g2" style="margin-top:16px;">
+    <div class="panel"><div class="panel-head"><h3>Top Customers</h3><span class="foot-note">By non-cancelled order spend</span></div>
+      <div class="tbl-wrap"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Spent</th></tr></thead><tbody>
+      ${top.length?top.map(x=>`<tr><td><button class="btn sm ghost" data-crm-open="${esc(x.customer.id)}">${esc(x.customer.name)}</button></td><td class="num">${x.valid.length}</td><td class="num">${fmtMoney(x.spend)}</td></tr>`).join(''):`<tr><td colspan="3" class="empty">No customer records yet.</td></tr>`}
+      </tbody></table></div>
+    </div>
+    <div class="panel"><div class="panel-head"><h3>Customer Segments</h3><span class="foot-note">Automatically calculated</span></div><div class="panel-body">
+      <div class="grid g2">${['VIP','Regular','New','Inactive'].map(k=>`<div class="card"><div class="crm-kpi">${k} customers</div><div class="crm-kpi-value">${all.filter(x=>x.segment===k).length}</div></div>`).join('')}</div>
+      <div class="card" style="margin-top:10px;"><div class="crm-kpi">Revenue from Returning Customers</div><div class="crm-kpi-value">${fmtMoney(returningSpend)}</div></div>
+      <div class="foot-note">VIP: 10+ orders or Rs. 25,000+ spend · Regular: 2+ orders · Inactive: last order over 60 days ago · New: remaining customers.</div>
+    </div></div>
+  </div>
+  <div class="panel" style="margin-top:18px;"><div class="panel-head"><h3>New Customer Acquisition</h3><span class="foot-note">First non-cancelled order · last 6 months</span></div><div class="panel-body">
+    ${acquisitionMonths.map(m=>`<div style="display:grid;grid-template-columns:64px 1fr 34px;gap:10px;align-items:center;margin:9px 0;"><span class="dim">${m.label}</span><div style="height:9px;background:#25252c;border-radius:99px;overflow:hidden;"><div style="height:100%;width:${m.count/maxAcq*100}%;background:linear-gradient(90deg,var(--ember),var(--accent));border-radius:99px;"></div></div><b class="num">${m.count}</b></div>`).join('')}
+  </div></div>
+  <div class="panel" style="margin-top:18px;">
+    <div class="panel-head"><h3>Customer Directory <span class="faint" style="font-weight:500;">(${rows.length})</span></h3>
+      <div class="crm-toolbar"><input id="crmSearch" type="search" placeholder="Search name, phone, address or notes…" value="${esc(view.crmSearch||'')}">
+        <select id="crmSegment"><option value="All">All segments</option>${['VIP','Regular','New','Inactive'].map(k=>`<option value="${k}" ${seg===k?'selected':''}>${k}</option>`).join('')}</select>
+        <button class="btn primary" id="crmAddCustomer">＋ Add Customer</button></div>
+    </div>
+    <div class="tbl-wrap"><table><thead><tr><th>Customer</th><th>Phone</th><th>Segment</th><th class="num">Orders</th><th class="num">Total Spent</th><th class="num">Avg. Order</th><th>Last Order</th><th></th></tr></thead>
+    <tbody>${rows.length?rows.map(x=>`<tr>
+      <td><b>${esc(x.customer.name||'Customer')}</b><div class="faint" style="font-size:10px;">${esc(x.customer.address||'')}</div></td>
+      <td class="mono">${esc(x.customer.phone||'—')}</td><td><span class="crm-segment ${x.segment.toLowerCase()}">${x.segment}</span></td>
+      <td class="num">${x.valid.length}</td><td class="num">${fmtMoney(x.spend)}</td><td class="num">${fmtMoney(x.average)}</td>
+      <td>${x.last?fmtDate(x.last.date):'—'}</td><td><div class="btn-row"><button class="btn sm ghost" data-crm-open="${esc(x.customer.id)}">Profile</button><button class="btn sm" data-crm-edit="${esc(x.customer.id)}">Edit</button></div></td>
+    </tr>`).join(''):`<tr><td colspan="8" class="empty"><div class="big">No customers found</div>Place orders with a customer name or phone number, or add a customer manually.</td></tr>`}</tbody></table></div>
+  </div>`;
+}
+function openCRMCustomerModal(customer=null){
+  const c=customer||{name:'',phone:'',address:'',notes:''};
+  openModal({title:customer?'Edit Customer':'Add Customer',body:`
+    <div class="field"><label>Customer Name *</label><input id="crmName" value="${esc(c.name||'')}" placeholder="Full name"></div>
+    <div class="field-row"><div class="field"><label>Phone Number</label><input id="crmPhone" value="${esc(c.phone||'')}" placeholder="03xx xxxxxxx"></div><div class="field"><label>Address</label><input id="crmAddress" value="${esc(c.address||'')}" placeholder="Delivery address"></div></div>
+    <div class="field"><label>Internal Notes</label><textarea id="crmNotes" rows="3" placeholder="Preferences and service notes…">${esc(c.notes||'')}</textarea></div>
+    <div class="foot-note">Orders are matched by normalized phone number. If no phone is available, customer name is used as a fallback.</div>
+  `,foot:`<button class="btn ghost" data-modal-close>Cancel</button><button class="btn primary" id="crmSaveCustomer">Save Customer</button>`,onMount:wrap=>{
+    wrap.querySelector('#crmSaveCustomer').onclick=()=>{
+      const name=wrap.querySelector('#crmName').value.trim(),phone=wrap.querySelector('#crmPhone').value.trim();
+      const address=wrap.querySelector('#crmAddress').value.trim(),notes=wrap.querySelector('#crmNotes').value.trim();
+      if(!name){toast('Enter a customer name.');return;}
+      const key=crmCustomerKey(name,phone);
+      const newPhone=crmPhoneKey(phone),newName=crmNameKey(name);
+      const duplicate=(state.customers||[]).find(x=>String(x.id)!==String(c.id||'') &&
+        ((newPhone && crmPhoneKey(x.phone)===newPhone) ||
+         (newName && crmNameKey(x.name)===newName && (!crmPhoneKey(x.phone)||!newPhone))));
+      if(duplicate){toast('A customer with this phone number or name already exists. Edit that record instead.');return;}
+      if(customer) Object.assign(customer,{name,phone,address,notes});
+      else {state.customers||=[];state.customers.push({id:uid('cust'),name,phone,address,notes,createdAt:new Date().toISOString(),source:'Manual'});}
+      closeModal();scheduleSave();render();toast('Customer record saved.');
+    };
+  }});
+}
+function openCRMProfile(id){
+  const c=(state.customers||[]).find(x=>String(x.id)===String(id)); if(!c)return;
+  const x=crmCustomerStats(c),orders=x.orders;
+  openModal({title:'Customer Profile · '+(c.name||'Customer'),wide:true,body:`
+    <div class="card" style="margin-bottom:14px;"><div class="crm-profile-head"><div class="crm-avatar">${esc((c.name||'C').trim().charAt(0).toUpperCase())}</div><div><div style="font-size:18px;font-weight:850;">${esc(c.name||'Customer')}</div><div class="dim">${esc(c.phone||'No phone')} · ${esc(c.address||'No address')}</div><span class="crm-segment ${x.segment.toLowerCase()}">${x.segment}</span></div></div>${c.notes?`<div class="foot-note" style="margin-top:10px;">${esc(c.notes)}</div>`:''}</div>
+    <div class="grid g4" style="margin-bottom:16px;">
+      <div class="card"><div class="crm-kpi">Total Orders</div><div class="crm-kpi-value">${orders.length}</div></div>
+      <div class="card"><div class="crm-kpi">Valid Orders</div><div class="crm-kpi-value">${x.valid.length}</div></div>
+      <div class="card"><div class="crm-kpi">Total Spent</div><div class="crm-kpi-value" style="font-size:17px;">${fmtMoney(x.spend)}</div></div>
+      <div class="card"><div class="crm-kpi">Average Order</div><div class="crm-kpi-value" style="font-size:17px;">${fmtMoney(x.average)}</div></div>
+    </div>
+    <div class="grid g2" style="margin-bottom:14px;"><div class="card"><div class="crm-kpi">First Order</div><b>${x.first?fmtDate(x.first.date):'—'}</b></div><div class="card"><div class="crm-kpi">Last Order</div><b>${x.last?fmtDate(x.last.date):'—'}</b></div></div>
+    <div class="panel" style="margin-bottom:14px;"><div class="panel-head"><h3>Frequently Ordered Items</h3></div><div class="panel-body">${x.topItems.length?x.topItems.map(i=>`<div class="tot-row"><span>${esc(i.name)}</span><b>${fmtNum(i.qty,0)} ordered</b></div>`).join(''):'<div class="empty">No item history available.</div>'}</div></div>
+    <div class="panel"><div class="panel-head"><h3>Complete Order History (${orders.length})</h3></div><div class="tbl-wrap"><table><thead><tr><th>Order</th><th>Date</th><th>Items</th><th>Channel</th><th>Payment</th><th class="num">Total</th><th>Status</th><th></th></tr></thead>
+      <tbody>${orders.length?orders.map(o=>`<tr><td class="mono">${esc(o.orderNumber||'')}</td><td>${fmtDate(o.date)}</td><td>${(o.items||[]).map(i=>`${esc(i.name)} ×${Number(i.qty)||0}`).join(', ')}</td><td>${esc(o.channel||'')}</td><td>${esc(o.paymentMethod||'')}</td><td class="num">${fmtMoney(o.total)}</td><td>${statusBadge(o.status)}</td><td><button class="btn sm ghost" data-crm-order="${esc(o.id)}">Open</button></td></tr>`).join(''):`<tr><td colspan="8" class="empty">No orders linked to this customer yet.</td></tr>`}</tbody>
+    </table></div></div><div class="foot-note">Cancelled orders remain visible in history but are excluded from spending and loyalty calculations.</div>
+  `,foot:`<button class="btn" id="crmProfileEdit">Edit Customer</button><button class="btn primary" data-modal-close>Close</button>`,onMount:wrap=>{
+    wrap.querySelector('#crmProfileEdit').onclick=()=>{closeModal();openCRMCustomerModal(c);};
+    wrap.querySelectorAll('[data-crm-order]').forEach(b=>b.onclick=()=>{const oid=b.getAttribute('data-crm-order');closeModal();openOrderModal(oid);});
+  }});
+}
+function bindCRMEvents(app){
+  const search=document.getElementById('crmSearch');
+  if(search) search.oninput=()=>{view.crmSearch=search.value;const pos=search.selectionStart;render();const next=document.getElementById('crmSearch');if(next){next.focus();next.setSelectionRange(pos,pos);}};
+  const segment=document.getElementById('crmSegment');
+  if(segment) segment.onchange=()=>{view.crmSegment=segment.value;render();};
+  const add=document.getElementById('crmAddCustomer'); if(add)add.onclick=()=>openCRMCustomerModal();
+  app.querySelectorAll('[data-crm-open]').forEach(b=>b.onclick=()=>openCRMProfile(b.getAttribute('data-crm-open')));
+  app.querySelectorAll('[data-crm-edit]').forEach(b=>b.onclick=()=>{const c=(state.customers||[]).find(x=>String(x.id)===String(b.getAttribute('data-crm-edit')));if(c)openCRMCustomerModal(c);});
 }
 
 function renderOrders(){
@@ -3946,7 +4243,7 @@ function bindGlobalEvents(){
     view.nav=target;
     // Always reload the persisted database state when opening Order History.
     // This prevents an older browser tab from displaying a stale orders array.
-    if(target==='orders' || target==='credits'){
+    if(target==='orders' || target==='credits' || target==='crm'){
       clearTimeout(serverSaveTimer);
       render();
       const ok=await loadState();
@@ -4005,6 +4302,7 @@ function bindGlobalEvents(){
 
   if(view.nav==="pos") bindPOSEvents(app);
   if(view.nav==="orders") bindOrdersEvents(app);
+  if(view.nav==="crm") bindCRMEvents(app);
   if(view.nav==="settlements") bindPlatformSettlementEvents(app);
   if(view.nav==="moneyFlow" || view.nav==="cashFlow" || view.nav==="bankFlow") bindMoneyFlowEvents(app);
   if(view.nav==="credits") bindCreditEvents(app);
@@ -4183,7 +4481,7 @@ function renderPOS(){
         ${String(opts.channel||'').toLowerCase()==='foodpanda'?`<div class="field"><label>Foodpanda Platform Order Number *</label><input type="text" id="posPlatformOrderNumber" value="${esc(o.platformOrderNumber||'')}" placeholder="Enter Foodpanda order number" required></div>`:''}
         ${o.ownerName==='PR'?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">PR package: only the food cost (manual Cost of Product, not selling price) is split 50/50 and added to both owners' records. It is not counted as a sale.</div>`:o.ownerName?`<div class="foot-note" style="margin:-4px 0 10px;color:var(--accent);">Owner orders are not counted as sales; only the entered product cost is recorded.</div>`:''}
         <div class="field-row">
-          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" value="${esc(o.customerName||'')}" placeholder="Optional"></div>
+          <div class="field"><label>Customer Name</label><input type="text" id="posCustName" list="posCustomerList" value="${esc(o.customerName||'')}" placeholder="Search or enter customer"><datalist id="posCustomerList">${(state.customers||[]).map(c=>`<option value="${esc(crmPickerLabel(c))}"></option>`).join('')}</datalist></div>
           <div class="field"><label>Phone</label><input type="tel" id="posCustPhone" value="${esc(o.customerPhone||'')}" placeholder="Optional"></div>
         </div>
         <div class="field"><label>Delivery Address</label><input type="text" id="posAddress" value="${esc(o.address||'')}" placeholder="Optional"></div>
@@ -4334,6 +4632,36 @@ function bindPOSEvents(app){
   };
   bind('posPlatformOrderNumber','platformOrderNumber');
   bind('posCustName','customerName'); bind('posCustPhone','customerPhone');
+  const posCustomerName=document.getElementById('posCustName');
+  const posCustomerPhone=document.getElementById('posCustPhone');
+  const fillExistingCustomer=(match)=>{
+    if(!match)return;
+    view.posOrder.customerId=match.id;
+    view.posOrder.customerName=match.name||view.posOrder.customerName||'';
+    view.posOrder.customerPhone=match.phone||view.posOrder.customerPhone||'';
+    view.posOrder.address=match.address||view.posOrder.address||'';
+    render();
+  };
+  if(posCustomerName) posCustomerName.onchange=()=>{
+    const typed=posCustomerName.value;
+    // A suggestion ("Name · phone") identifies one customer exactly.
+    let match=(state.customers||[]).find(c=>crmPickerLabel(c)===typed.trim());
+    // A plain name only auto-fills when exactly one customer has that name.
+    if(!match){
+      const key=crmNameKey(typed);
+      const same=key?(state.customers||[]).filter(c=>crmNameKey(c.name)===key):[];
+      if(same.length===1) match=same[0];
+      else if(same.length>1) toast(same.length+' customers are named '+typed.trim()+'. Pick one from the list or enter the phone number.');
+    }
+    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerName=typed;}
+    if(!match) render();
+  };
+  if(posCustomerPhone) posCustomerPhone.onchange=()=>{
+    const key=crmPhoneKey(posCustomerPhone.value);
+    const match=key?(state.customers||[]).find(c=>crmPhoneKey(c.phone)===key):null;
+    if(match) fillExistingCustomer(match); else {view.posOrder.customerId='';view.posOrder.customerPhone=posCustomerPhone.value;}
+    if(!match) render();
+  };
   bind('posOwner','ownerName');
   const ownerEl=document.getElementById('posOwner');
   if(ownerEl) ownerEl.onchange=()=>{
@@ -4389,7 +4717,7 @@ async function placeOrder(){
   const order = {
     id:uid('ord'), orderNumber:nextOrderNumber(), date:enteredOrderDate, time:enteredOrderTime,
     enteredAt:new Date().toISOString(), entryType:(enteredOrderDate!==todayISO()?'Backdated':'POS'),
-    channel:opts.channel, platformOrderNumber:String(o.platformOrderNumber||'').trim(), ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerName:o.customerName||"", customerPhone:o.customerPhone||"",
+    channel:opts.channel, platformOrderNumber:String(o.platformOrderNumber||'').trim(), ownerName, orderType:isPROrder?'PR':(isOwnerOrder?'Owner':''), prTotalValue, prShare, customerId:o.customerId||"", customerName:o.customerName||"", customerPhone:o.customerPhone||"",
     address:o.address||"", notes:o.notes||"", paymentMethod:(isOwnerOrder||isPROrder)?"Owner / No Charge":(o.paymentMethod||"Cash"),
     items: cart.map(l=>{
       const d=l.dealId?getDeal(l.dealId):null;
@@ -4423,6 +4751,7 @@ async function placeOrder(){
       order.prShare=prShare;
       order.ownerCost=prTotalValue;
     }
+    crmUpsertFromOrder(order);
     state.orders.unshift(order);
     if(order.paymentMethod==="Credit"){state.credits||=[];state.credits.unshift({id:uid('credit'),orderId:String(order.id),orderNumber:order.orderNumber,name:String(order.customerName||'').trim(),phone:String(order.customerPhone||''),reference:String(order.notes||''),createdDate:order.date,createdTime:order.time,amount:Number(order.total)||0,paid:0,balance:Number(order.total)||0,payments:[]});}
     const savedCart=JSON.parse(JSON.stringify(view.posCart));
@@ -4519,8 +4848,8 @@ async function cancelOrder(id, prepared){
   if(order.status==="Cancelled"){toast("This order is already cancelled.");return;}
   const orderNumber=order.orderNumber||("Order "+order.id);
   const prompt=prepared
-    ? `Cancel ${orderNumber} as PREPARED / FOOD WASTED?\\n\\nThe order will be marked Cancelled. Ingredients will NOT be restocked because the food has already been prepared. Its product/ingredient cost will be recorded as a cancellation loss.`
-    : `Cancel ${orderNumber} as NOT PREPARED?\\n\\nThe order will be marked Cancelled and deducted ingredients will be returned to inventory.`;
+    ? `Cancel ${orderNumber} as PREPARED / FOOD WASTED?\n\nThe order will be marked Cancelled. Ingredients will NOT be restocked because the food has already been prepared. Its product/ingredient cost will be recorded as a cancellation loss.`
+    : `Cancel ${orderNumber} as NOT PREPARED?\n\nThe order will be marked Cancelled and deducted ingredients will be returned to inventory.`;
   if(!confirm(prompt)) return;
 
   const previousState=JSON.stringify(state);

@@ -4,6 +4,13 @@ Point-of-sale and back-office system for the Bunkr22 cloud kitchen: orders and
 KOT printing, menu/deals/recipes, inventory and production, purchases and
 suppliers, expenses and waste, Foodpanda settlements, cash/bank money flow,
 customer credit, owner accounts, customer CRM, P&L and sales analytics.
+
+Profit is calculated the same way on the Dashboard, P&L, Sales Analytics and
+printed/CSV reports, using the restaurant business day (starts 17:00):
+net sales (items − discounts) − food cost − platform commission − operating
+expenses − waste − food-prepared cancellation losses. An order can be
+cancelled as "Not Prepared" (ingredients restocked) or "Food Prepared" (no
+restock; its food cost is recorded as a loss).
 A Desktop / Mobile / Auto layout switch (saved per device) makes it usable on
 phones and tablets.
 
@@ -135,9 +142,4 @@ Check snippet (paste into the browser console on each side):
     beverage-choice editor is unreachable.
   - Editing a purchase resets its "amount paid" and payment account.
   - Cancelled owner/PR orders still count toward owner balances.
-  - Deleting or cancelling a credit order leaves its credit balance open.
-  - Dashboard "This Month" and P&L "Yesterday" use UTC dates (off by a day
-    in Pakistan time).
-  - Dashboard and Money Flow use the 17:00 business day, while P&L and
-    Analytics use calendar dates. The three profit figures are each
-    calculated differently.
+  - Cancelling or deleting an order paid by Credit does not adjust that customer's credit balance.
