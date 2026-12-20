@@ -170,7 +170,7 @@ if($action!==''){
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Bunkr22 — Cloud Kitchen Operations</title>
 <style>
 :root{
@@ -559,7 +559,7 @@ body.device-mobile .panel-head{padding:13px 12px;align-items:flex-start;gap:10px
 body.device-mobile .panel-head h3{font-size:15px;}
 body.device-mobile .panel-body{padding:13px 12px;}
 body.device-mobile .tbl-wrap{display:block;width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;}
-body.device-mobile table{width:max-content;min-width:100%;font-size:13px;}
+body.device-mobile table:not(.print-doc *){width:max-content;min-width:100%;font-size:13px;}
 body.device-mobile thead th{font-size:11px;padding:11px 10px;}
 body.device-mobile tbody td{font-size:13px;padding:11px 10px;}
 body.device-mobile .btn{min-height:40px;padding:9px 12px;font-size:13px;}
@@ -720,6 +720,219 @@ body.device-mobile .toast{font-size:13px;}
   body.device-mobile .brand-mark { font-size:20px; }
   body.device-mobile .topbar-title { font-size:18px; }
 }
+
+/* ==========================================================================
+   Mobile app layer. Applies only in the mobile layout (body.device-mobile),
+   so the desktop layout is unchanged. Comes last so it overrides the older
+   mobile rules above. Uses fixed positioning rather than sticky: body has
+   overflow-x:hidden, which stops sticky elements from sticking.
+   ========================================================================== */
+.mobile-menu-btn,.mobile-shift-pill,.mobile-drawer-close,.mobile-tabbar,.mobile-drawer-backdrop,
+.pos-mobile-bar,.ticket-mobile-head,.mt-count{display:none;}
+
+body.device-mobile{
+  --m-topbar-h:calc(56px + env(safe-area-inset-top));
+  --m-tabbar-h:calc(60px + env(safe-area-inset-bottom));
+}
+body.device-mobile button,body.device-mobile input,body.device-mobile select,body.device-mobile textarea,
+body.device-mobile summary,body.device-mobile label,body.device-mobile a{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}
+body.device-mobile #app{display:block;min-height:100vh;min-height:100dvh;}
+body.device-mobile .main{padding-top:var(--m-topbar-h);padding-bottom:var(--m-tabbar-h);}
+body.device-mobile .content{padding:14px 10px 24px;}
+
+/* Top app bar: menu button, page title, shift pill, Options and Reset. */
+body.device-mobile .topbar{
+  position:fixed;top:0;left:0;right:0;z-index:40;
+  display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:8px;
+  height:var(--m-topbar-h);min-height:0;padding:env(safe-area-inset-top) 10px 0;
+  background:rgba(11,11,13,.94);border-bottom:1px solid var(--border-soft);
+}
+body.device-mobile .mobile-menu-btn{
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;
+  border:1px solid var(--border);border-radius:10px;background:#17171b;color:var(--text);padding:0;
+}
+body.device-mobile .mobile-menu-btn svg{width:22px;height:22px;}
+body.device-mobile .topbar-heading{flex:1 1 auto;min-width:0;}
+body.device-mobile .topbar-title{font-size:18px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+body.device-mobile .topbar-sub{display:none;}
+body.device-mobile .mobile-shift-pill{
+  display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;height:32px;padding:0 10px;cursor:pointer;
+  border:1px solid var(--border);border-radius:999px;background:#17171b;
+  font-size:11px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:var(--text-dim);
+}
+body.device-mobile .mobile-shift-pill .shift-dot{width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 3px var(--bad-glow);}
+body.device-mobile .mobile-shift-pill.on .shift-dot{background:var(--ok);box-shadow:0 0 0 3px var(--ok-glow);}
+body.device-mobile .topbar-right{display:flex;flex:0 0 auto;width:auto;gap:6px;grid-template-columns:none;}
+body.device-mobile .topbar-right .clock,
+body.device-mobile .topbar-right .device-view-switch,
+body.device-mobile .topbar-right > [data-nav]{display:none;}
+body.device-mobile .topbar-right > .btn{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;justify-content:center;font-size:0;}
+body.device-mobile #openOptionsBtn::before{content:"⚙";font-size:19px;}
+body.device-mobile #resetPageBtn::before{content:"⟲";font-size:19px;}
+
+/* Bottom tab bar. */
+body.device-mobile .mobile-tabbar{
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+  position:fixed;left:0;right:0;bottom:0;z-index:40;height:var(--m-tabbar-h);
+  padding:0 4px env(safe-area-inset-bottom);
+  background:rgba(16,16,19,.97);border-top:1px solid var(--border);
+}
+body.device-mobile .mobile-tab{
+  position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  min-width:0;padding:6px 2px;border:0;border-radius:10px;background:transparent;
+  color:var(--text-dim);font-size:11px;font-weight:700;
+}
+body.device-mobile .mobile-tab svg{width:22px;height:22px;flex:0 0 22px;}
+body.device-mobile .mobile-tab > span:not(.mobile-tab-badge){max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+body.device-mobile .mobile-tab.active{color:#ff8b58;background:var(--ember-glow);}
+body.device-mobile .mobile-tab-badge{
+  position:absolute;top:5px;left:calc(50% + 6px);min-width:17px;padding:0 5px;border-radius:999px;
+  background:var(--warn);color:#251b05;font-size:10px;font-weight:800;line-height:17px;text-align:center;
+}
+
+/* Slide-in menu (the desktop sidebar). */
+body.device-mobile .sidebar{
+  position:fixed;top:0;left:0;bottom:0;z-index:60;
+  width:min(86vw,340px);min-width:0;max-width:none;height:100%;max-height:none;
+  display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;
+  border-right:1px solid #292930;border-bottom:0;box-shadow:16px 0 50px rgba(0,0,0,.55);
+  padding-bottom:env(safe-area-inset-bottom);
+  transform:translateX(-105%);visibility:hidden;
+  transition:transform .22s ease,visibility 0s linear .22s;
+}
+body.device-mobile.mobile-menu-open .sidebar{transform:none;visibility:visible;transition:transform .22s ease;}
+body.device-mobile.mobile-menu-open{overflow:hidden;}
+body.device-mobile .mobile-drawer-backdrop{
+  display:block;position:fixed;inset:0;z-index:55;background:rgba(0,0,0,.6);
+  opacity:0;pointer-events:none;transition:opacity .2s ease;
+}
+body.device-mobile.mobile-menu-open .mobile-drawer-backdrop{opacity:1;pointer-events:auto;}
+body.device-mobile .brand{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;
+  grid-template-areas:"logo close" "shift shift" "actions actions";
+  align-items:center;gap:12px;padding:max(14px,env(safe-area-inset-top)) 14px 14px;
+}
+body.device-mobile .brand-mark{grid-area:logo;min-width:0;}
+body.device-mobile .brand-sub{display:none;}
+body.device-mobile .mobile-drawer-close{
+  grid-area:close;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;
+  border:1px solid var(--border);border-radius:10px;background:#17171b;color:var(--text);font-size:18px;
+}
+body.device-mobile .shift-status{grid-area:shift;margin:0;font-size:12px;}
+body.device-mobile .shift-actions{grid-area:actions;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0;width:100%;}
+body.device-mobile .shift-actions .btn{min-height:44px;font-size:12px;}
+body.device-mobile .nav{
+  display:flex;flex-flow:column nowrap;align-items:stretch;gap:2px;flex:1 0 auto;
+  width:100%;padding:8px 10px 16px;overflow:visible;white-space:normal;
+}
+body.device-mobile .nav-item{width:100%;min-width:0;min-height:48px;padding:10px 12px;font-size:15px;border-radius:10px;}
+body.device-mobile .nav-item svg{width:18px;height:18px;flex:0 0 18px;}
+body.device-mobile .nav-item span:not(.nav-badge){white-space:normal;}
+
+/* Tables become cards: one card per row, each value with its column name. */
+body.device-mobile .m-cards-wrap{overflow:visible;padding:10px;}
+body.device-mobile table.m-cards{display:block;width:100%;min-width:0;max-width:100%;overflow:visible;font-size:14px;}
+body.device-mobile table.m-cards > thead{display:none;}
+body.device-mobile table.m-cards > tbody{display:block;width:100%;min-width:0;}
+body.device-mobile table.m-cards tr{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;
+  margin:0 0 10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);
+}
+body.device-mobile table.m-cards tr:last-child{margin-bottom:0;}
+body.device-mobile table.m-cards td,body.device-mobile table.m-cards th{
+  display:block;min-width:0;padding:0;border:0;text-align:left;font-size:14px;line-height:1.4;
+  white-space:normal;overflow-wrap:anywhere;
+}
+body.device-mobile table.m-cards td[data-label]:not([data-label=""])::before{
+  content:attr(data-label);display:block;margin-bottom:2px;
+  font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--text-faint);
+}
+body.device-mobile table.m-cards td:first-child{grid-column:1 / -1;font-size:15px;font-weight:800;}
+body.device-mobile table.m-cards td.m-wide,body.device-mobile table.m-cards td.m-full{grid-column:1 / -1;}
+body.device-mobile table.m-cards td.m-wide .btn-row{justify-content:stretch !important;flex-wrap:wrap !important;}
+body.device-mobile table.m-cards td.m-wide .btn{min-height:44px;flex:1 1 0;justify-content:center;}
+body.device-mobile table.m-cards td.m-wide > div{min-width:0 !important;}
+body.device-mobile table.m-cards td input,body.device-mobile table.m-cards td select{width:auto;flex:1 1 120px;}
+body.device-mobile table.m-cards tr.m-plain{display:block;padding:0;border:0;background:none;}
+body.device-mobile table.m-cards tr.m-plain > td{padding:4px 2px;}
+/* Tables without a header row (two-column summaries, receipts) stay tables. */
+body.device-mobile table:not(.m-cards){display:table;width:100%;max-width:100%;overflow:visible;}
+body.device-mobile table:not(.m-cards) > thead,body.device-mobile table:not(.m-cards) > tbody{width:auto;min-width:0;}
+
+/* POS: one pane at a time (menu or order ticket), with a cart bar. */
+body.device-mobile .pos-wrap{display:block;}
+body.device-mobile .pos-wrap.pane-menu > .ticket{display:none;}
+body.device-mobile .pos-wrap.pane-cart > div:first-child{display:none;}
+body.device-mobile .pos-wrap.pane-menu{padding-bottom:84px;}
+body.device-mobile .cat-filter{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;margin-bottom:12px;-webkit-overflow-scrolling:touch;}
+body.device-mobile .cat-chip{flex:0 0 auto;padding:8px 14px;font-size:13px;}
+body.device-mobile .menu-tile{position:relative;min-height:104px;}
+body.device-mobile .menu-tile .mt-name{padding-right:26px;}
+body.device-mobile .mt-count{
+  display:flex;align-items:center;justify-content:center;position:absolute;top:8px;right:8px;
+  min-width:24px;height:24px;padding:0 6px;border-radius:999px;background:var(--ember);color:#160b05;font-size:12px;font-weight:900;
+}
+body.device-mobile .pos-mobile-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  position:fixed;left:8px;right:8px;bottom:calc(var(--m-tabbar-h) + 8px);z-index:35;
+  padding:9px 9px 9px 14px;border:1px solid rgba(255,106,42,.45);border-radius:14px;
+  background:#1f1f25;box-shadow:0 10px 30px rgba(0,0,0,.5);
+}
+body.device-mobile .pos-wrap.pane-cart > .pos-mobile-bar{display:none;}
+body.device-mobile .pmb-info{display:flex;flex-direction:column;min-width:0;line-height:1.25;}
+body.device-mobile .pmb-info span{font-family:var(--mono);font-weight:800;color:var(--accent);}
+body.device-mobile .pos-mobile-bar .btn{flex:0 0 auto;min-height:46px;}
+body.device-mobile .ticket{display:flex;flex-direction:column;position:static;top:auto;margin-bottom:92px;}
+body.device-mobile .ticket-mobile-head{display:flex;align-items:center;gap:12px;order:0;padding:12px;border-bottom:1px dashed #3a3a42;}
+body.device-mobile .ticket-mobile-head .btn{flex:0 0 auto;min-height:44px;}
+body.device-mobile .ticket-lines{order:1;max-height:none;overflow:visible;padding:6px 12px;}
+body.device-mobile .ticket-head{order:2;}
+body.device-mobile .ticket-totals{order:3;}
+body.device-mobile .ticket-actions{
+  order:4;position:fixed;left:0;right:0;bottom:var(--m-tabbar-h);z-index:35;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin:0;
+  padding:10px;background:#16161a;border-top:1px solid var(--border);box-shadow:0 -10px 24px rgba(0,0,0,.4);
+}
+body.device-mobile .ticket-actions .btn{min-height:48px;justify-content:center;width:auto;margin:0;}
+body.device-mobile .ticket-line{flex-wrap:wrap;align-items:center;row-gap:8px;}
+body.device-mobile .ticket-line .tl-name{flex:1 1 100%;}
+body.device-mobile .ticket-line .qty-ctrl button{width:40px;height:40px;}
+body.device-mobile .ticket-line .tl-name{font-size:14px;}
+body.device-mobile .ticket-line .tl-price{margin-left:auto;width:auto;font-size:14px;}
+body.device-mobile .ticket-line .qty-ctrl span{width:26px;font-size:15px;}
+body.device-mobile .ticket-line .tl-remove{min-width:40px;min-height:40px;}
+
+body.device-mobile .grid > .card.m-span,body.device-mobile .grid > .panel{grid-column:1 / -1;}
+/* Search boxes with an icon: keep the room the icon needs. The general mobile
+   input rule above (input:not(...):not(...):not(...)) is more specific and
+   resets the padding, so these need !important. */
+body.device-mobile .inv-search-wrap input{padding-left:34px !important;}
+body.device-mobile .menu-search-wrap input{padding-left:40px !important;height:auto;}
+body.device-mobile .menu-search-icon{top:50%;transform:translateY(-50%);}
+
+/* Filter rows in panel headers: two controls per line, search on its own. */
+body.device-mobile .panel-head .btn-row > select,
+body.device-mobile .panel-head .btn-row > input{flex:1 1 calc(50% - 8px);min-width:0;width:auto !important;}
+body.device-mobile .panel-head .btn-row > input[type=text],
+body.device-mobile .panel-head .btn-row > input[type=search]{flex-basis:100%;}
+
+/* Comfortable touch sizes: buttons and tabs 44px, small buttons and chips 40px. */
+body.device-mobile .btn{min-height:44px;}
+body.device-mobile .btn.sm{min-height:40px;}
+body.device-mobile .tab{min-height:44px;}
+body.device-mobile .cat-chip{min-height:40px;}
+
+/* Expand/collapse rows ("Payment history", "Change order date") get a full
+   touch-sized row; some have inline padding, hence !important. */
+body.device-mobile summary{padding-top:13px !important;padding-bottom:13px !important;cursor:pointer;}
+
+/* Receipts (print and on-screen preview) keep their own cell sizing: the older
+   mobile rule "body.device-mobile tbody td" would otherwise enlarge and pad the
+   receipt columns and cut off the right-hand values. */
+body.device-mobile .print-doc td,body.device-mobile .print-doc th{padding:2px 0;font-size:inherit;border:none;}
+
+/* Toasts sit below the top bar so they never cover the tab bar or cart bar. */
+body.device-mobile .toast-wrap{top:calc(var(--m-topbar-h) + 8px);bottom:auto;left:10px;right:10px;}
 
 </style>
 </head>
@@ -964,7 +1177,7 @@ async function loadState(){
 async function refreshData(){
   const ok=await loadState();
   if(ok){
-    view.posCart=[];
+    view.posCart=[]; view.posPane="menu";
     view.posOrder={};
     render();
     toast("Data refreshed");
@@ -983,7 +1196,7 @@ async function startFresh(){
   state.productionLogs=[];
   state.ingredients.forEach(i=>{ i.currentStock=0; i.openingStock=0; });
   state.settings.orderCounter=1001;
-  view.posCart=[];
+  view.posCart=[]; view.posPane="menu";
   view.posOrder={};
   view.ordersFilter={};
   view.plRange="today";
@@ -996,7 +1209,7 @@ async function startFresh(){
 
 function resetCurrentPage(){
   if(view.nav==="pos"){
-    view.posCart=[];
+    view.posCart=[]; view.posPane="menu";
     view.posOrder={};
     view.posCatFilter="All";
     view.posSearch="";
@@ -1265,9 +1478,12 @@ function setDeviceView(mode){
 }
 function applyDeviceView(){
   const mode=getDeviceView();
-  const mobile=mode==='mobile'||(mode==='auto'&&window.matchMedia&&window.matchMedia('(max-width: 760px)').matches);
+  const mobile=mode==='mobile'||(mode==='auto'&&window.matchMedia&&window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px)').matches);
   document.body.classList.toggle('device-mobile',mobile);
   document.body.classList.toggle('device-desktop',mode==='desktop');
+  // The slide-in menu only exists in the mobile layout.
+  if(!mobile) view.mobileMenuOpen=false;
+  document.body.classList.toggle('mobile-menu-open',mobile&&!!view.mobileMenuOpen);
 }
 let bunkrBluetoothDevice=null;
 function openOptionsModal(){
@@ -1315,6 +1531,69 @@ function openOptionsModal(){
   }});
 }
 
+let lastRenderedScreen=null;
+// Mobile layout helpers, run after every render. Each table row becomes a card
+// and every cell shows its column name; content cards with controls are marked
+// to take the full width. The markers are added here so the page templates stay
+// unchanged; CSS uses them only when the mobile layout is active. Receipt/print
+// tables have no <thead> and are left alone.
+function prepareMobileLayout(root){
+  if(!root) return;
+  root.querySelectorAll('table').forEach(table=>{
+    if(table.closest('.print-doc, .receipt-preview-shell, #print-area')) return;
+    const headRow=table.tHead && table.tHead.rows[table.tHead.rows.length-1];
+    if(!headRow) return;
+    const labels=[];
+    [...headRow.cells].forEach(th=>{ const text=th.textContent.trim(); for(let i=0;i<(th.colSpan||1);i++) labels.push(text); });
+    table.classList.add('m-cards');
+    if(table.parentElement && table.parentElement.classList.contains('tbl-wrap')) table.parentElement.classList.add('m-cards-wrap');
+    [...table.tBodies].forEach(tbody=>[...tbody.rows].forEach(tr=>{
+      let col=0;
+      [...tr.cells].forEach(cell=>{
+        const span=cell.colSpan||1;
+        if(span>1){ cell.classList.add('m-full'); cell.removeAttribute('data-label'); }
+        else cell.setAttribute('data-label',labels[col]||'');
+        // Cells holding buttons or form controls get the full card width.
+        if(cell.querySelector('input,select,textarea,button,details,.btn-row')) cell.classList.add('m-wide');
+        col+=span;
+      });
+      // A row that is a single full-width cell (empty message, payment history)
+      // is shown without its own card frame.
+      if(tr.cells.length===1 && tr.cells[0].classList.contains('m-full')) tr.classList.add('m-plain');
+    }));
+  });
+  // Content cards with buttons, forms or tables (menu items, recipes, deals)
+  // take the full width; small figure cards stay two per row.
+  root.querySelectorAll('.grid > .card').forEach(card=>{
+    if(card.querySelector('button,input,select,textarea,table,.btn-row')) card.classList.add('m-span');
+  });
+}
+const MOBILE_TABS=[
+  {k:"dashboard",label:"Home",icon:"dashboard"},
+  {k:"pos",label:"New Order",icon:"pos"},
+  {k:"orders",label:"Orders",icon:"orders"},
+  {k:"inventory",label:"Inventory",icon:"inventory"},
+];
+function mobileTabbarHTML(){
+  const lowOrOut=state.ingredients.filter(i=>stockStatus(i)!=="ok").length;
+  const inTabs=MOBILE_TABS.some(t=>t.k===view.nav);
+  return `<nav class="mobile-tabbar" aria-label="Main">
+    ${MOBILE_TABS.map(t=>`<button type="button" class="mobile-tab ${view.nav===t.k?'active':''}" data-nav="${t.k}" ${view.nav===t.k?'aria-current="page"':''}>
+      <svg viewBox="0 0 24 24">${svgIcon(t.icon)}</svg><span>${t.label}</span>${t.k==='inventory'&&lowOrOut?`<span class="mobile-tab-badge">${lowOrOut}</span>`:''}
+    </button>`).join('')}
+    <button type="button" class="mobile-tab ${!inTabs||view.mobileMenuOpen?'active':''}" data-mobile-menu aria-label="More pages and settings">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>More</span>
+    </button>
+  </nav>`;
+}
+function setMobileMenu(open){
+  view.mobileMenuOpen=!!open;
+  document.body.classList.toggle('mobile-menu-open',view.mobileMenuOpen&&document.body.classList.contains('device-mobile'));
+  const drawer=document.querySelector('#app .sidebar');
+  if(drawer && view.mobileMenuOpen) drawer.scrollTop=0;
+  const more=document.querySelector('#app .mobile-tab[data-mobile-menu]');
+  if(more) more.classList.toggle('active',view.mobileMenuOpen||!MOBILE_TABS.some(t=>t.k===view.nav));
+}
 function render(){
   applyDeviceView();
   const app = document.getElementById('app');
@@ -1331,13 +1610,20 @@ function render(){
         ${topbarHTML()}
         <div class="content">${viewHTML()}</div>
       </div>
+      ${mobileTabbarHTML()}
+      <div class="mobile-drawer-backdrop" data-mobile-menu-close></div>
     `;
     app.innerHTML = html;
+    prepareMobileLayout(app);
     const newSidebar = app.querySelector('.sidebar');
     if(newSidebar) newSidebar.scrollTop = sidebarScrollTop;
     const newNav = app.querySelector('.nav');
     if(newNav) newNav.scrollLeft = navScrollLeft;
-    window.scrollTo(0, pageScrollTop);
+    // In the mobile layout a new page (or POS pane) starts at the top, like an app screen.
+    const screenKey = view.nav+'|'+(view.nav==='pos'?(view.posPane||'menu'):'');
+    const isMobileLayout = document.body.classList.contains('device-mobile');
+    window.scrollTo(0, isMobileLayout && lastRenderedScreen!==null && screenKey!==lastRenderedScreen ? 0 : pageScrollTop);
+    lastRenderedScreen = screenKey;
     bindGlobalEvents();
     if(view.modal) renderModal();
   }catch(err){
@@ -1400,6 +1686,7 @@ function sidebarHTML(){
     <div class="brand">
       <div class="brand-mark">${sBrandLogo ? `<img class="brand-logo" src="${esc(sBrandLogo)}" alt="Brand logo">` : `Bunker 22<span class="dot">•</span>`}</div>
       <div class="brand-sub">Cloud Kitchen Operations</div>
+      <button type="button" class="mobile-drawer-close" data-mobile-menu-close aria-label="Close menu">✕</button>
       <div class="shift-status ${state.settings.shiftOn?'on':''}" title="${state.settings.shiftOn?'Shift is on':'Shift is off'}">
         <span class="shift-dot"></span><span>${state.settings.shiftOn?'Shift On':'Shift Off'}</span>
       </div>
@@ -1448,7 +1735,9 @@ function topbarHTML(){
   const now = new Date();
   return `
   <div class="topbar">
-    <div><div class="topbar-title">${t[0]}</div><div class="topbar-sub">${t[1]}</div></div>
+    <button type="button" class="mobile-menu-btn" data-mobile-menu aria-label="Open menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <div class="topbar-heading"><div class="topbar-title">${t[0]}</div><div class="topbar-sub">${t[1]}</div></div>
+    <span class="mobile-shift-pill ${state.settings.shiftOn?'on':''}" data-mobile-menu title="${state.settings.shiftOn?'Shift is on':'Shift is off'}"><span class="shift-dot"></span>${state.settings.shiftOn?'On':'Off'}</span>
     <div class="topbar-right">
       <div class="clock"><b>${now.toLocaleDateString(undefined,{weekday:'short',day:'2-digit',month:'short'})}</b><br>${now.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>
       <div class="device-view-switch" aria-label="Display view">
@@ -1456,8 +1745,8 @@ function topbarHTML(){
         <button type="button" data-device-mode="mobile" class="${getDeviceView()==='mobile'?'active':''}">Mobile</button>
         <button type="button" data-device-mode="auto" class="${getDeviceView()==='auto'?'active':''}">Auto</button>
       </div>
-      <button class="btn" id="openOptionsBtn" type="button">⚙ Options</button>
-      <button class="btn danger" id="resetPageBtn" title="Clear this page's working inputs and filters">⟲ Reset</button>
+      <button class="btn" id="openOptionsBtn" type="button" aria-label="Options">⚙ Options</button>
+      <button class="btn danger" id="resetPageBtn" title="Clear this page's working inputs and filters" aria-label="Reset this page">⟲ Reset</button>
       <button class="btn primary" data-nav="pos">+ New Order</button>
     </div>
   </div>`;
@@ -3830,6 +4119,7 @@ function renderModal(){
       <div class="modal-foot">${cfg.foot}</div>
     </div>`;
   document.body.appendChild(wrap);
+  prepareMobileLayout(wrap);
   const closeBtn = wrap.querySelector('#modalCloseBtn');
   if(closeBtn) closeBtn.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); closeModal(); });
   wrap.addEventListener('click', e=>{ if(e.target===wrap) closeModal(); });
@@ -4294,6 +4584,7 @@ function bindGlobalEvents(){
     e.preventDefault(); e.stopPropagation();
     const target=el.getAttribute('data-nav'); if(!target) return;
     view.nav=target;
+    view.mobileMenuOpen=false;
     // Always reload the persisted database state when opening Order History.
     // This prevents an older browser tab from displaying a stale orders array.
     if(target==='orders' || target==='credits' || target==='crm'){
@@ -4309,6 +4600,8 @@ function bindGlobalEvents(){
     app.querySelectorAll('[data-device-mode]').forEach(b=>b.classList.toggle('active',b.getAttribute('data-device-mode')===mode));
   });
   const optionsBtn=document.getElementById('openOptionsBtn');if(optionsBtn) optionsBtn.onclick=openOptionsModal;
+  app.querySelectorAll('[data-mobile-menu]').forEach(el=>el.onclick=(e)=>{ e.preventDefault(); setMobileMenu(!view.mobileMenuOpen); });
+  app.querySelectorAll('[data-mobile-menu-close]').forEach(el=>el.onclick=(e)=>{ e.preventDefault(); setMobileMenu(false); });
   const resetBtn=document.getElementById('resetPageBtn');
   if(resetBtn) resetBtn.onclick=resetCurrentPage;
   const shiftStartBtn=document.getElementById('shiftStartBtn');
@@ -4487,9 +4780,14 @@ function renderPOS(){
   const prTotalCostPreview = isPROrder ? Math.max(0,Number(computeCartCOGS(cart))||0) : 0;
   const prSplitPreview = isPROrder ? Math.round((prTotalCostPreview/2)*100)/100 : 0;
   if(ownerOrder) totals.total = 0;
+  // Mobile layout shows one pane at a time: the menu, or the order ticket.
+  const posPane = view.posPane==='cart' ? 'cart' : 'menu';
+  const cartQty = cart.reduce((n,l)=>n+(Number(l.qty)||0),0);
+  const qtyInCart = id => cart.filter(l=>!l.dealId && String(l.menuItemId)===String(id)).reduce((n,l)=>n+(Number(l.qty)||0),0);
+  const dealQtyInCart = id => cart.filter(l=>String(l.dealId)===String(id)).reduce((n,l)=>n+(Number(l.qty)||0),0);
 
   return `
-  <div class="pos-wrap">
+  <div class="pos-wrap pane-${posPane}">
     <div>
       <div class="pos-search-wrap" style="margin-bottom:10px;">
         <div class="field">
@@ -4504,19 +4802,24 @@ function renderPOS(){
         ${items.map(m=>{
           const stockOk = canFulfil(m,1);
           return `<button class="menu-tile ${!m.available?'unavailable':''}" data-add-item="${m.id}" ${!m.available?'disabled':''} title="${!stockOk?'Low stock on one or more ingredients':''}">
+            ${qtyInCart(m.id)?`<span class="mt-count" aria-label="${qtyInCart(m.id)} in order">${qtyInCart(m.id)}</span>`:''}
             <div class="mt-name">${esc(m.name)}</div>
             <div class="mt-cat">${esc(m.category)}${!stockOk?' · ⚠ low stock':''}</div>
             <div class="mt-price">${fmtMoney(getMenuItemPrice(m,opts.channel))}</div>
           </button>`;
         }).join("")}
         ${posDeals.map(d=>`<button class="menu-tile" data-add-deal="${esc(d.id)}" ${!dealCanFulfil(d,1)?'disabled':''} title="${!dealCanFulfil(d,1)?'Low stock or unavailable product in this deal':''}" style="border-color:rgba(255,106,42,.45);">
-          <div class="mt-name">${esc(d.name)}</div><div class="mt-cat">DEALS · ${esc(dealItemSummary(d))}</div><div class="mt-price">${fmtMoney(d.price)}</div>
+          ${dealQtyInCart(d.id)?`<span class="mt-count" aria-label="${dealQtyInCart(d.id)} in order">${dealQtyInCart(d.id)}</span>`:''}<div class="mt-name">${esc(d.name)}</div><div class="mt-cat">DEALS · ${esc(dealItemSummary(d))}</div><div class="mt-price">${fmtMoney(d.price)}</div>
         </button>`).join("")}
         ${!items.length&&!posDeals.length?`<div class="empty" style="grid-column:1/-1;">${search?`No products or deals found for “${esc(view.posSearch)}”.`:`No items in this category.`}</div>`:''}
       </div>
     </div>
 
     <div class="ticket">
+      <div class="ticket-mobile-head">
+        <button type="button" class="btn ghost" data-pos-pane="menu">← Add items</button>
+        <div><b>Current order</b><div class="faint">${cartQty} item${cartQty===1?'':'s'} · ${fmtMoney(totals.total)}</div></div>
+      </div>
       <div class="ticket-head">
         <div class="field-row">
           <div class="field"><label>Order Channel</label>
@@ -4600,6 +4903,10 @@ function renderPOS(){
         <button class="btn ghost" id="clearCartBtn" ${!cart.length?'disabled':''}>Clear Order</button>
       </div>
     </div>
+    <div class="pos-mobile-bar">
+      <div class="pmb-info"><b>${cartQty?`${cartQty} item${cartQty===1?'':'s'}`:'No items yet'}</b><span>${fmtMoney(totals.total)}</span></div>
+      <button type="button" class="btn primary" data-pos-pane="cart">Review order →</button>
+    </div>
   </div>`;
 }
 function addDealToCart(deal, beverage){
@@ -4633,6 +4940,7 @@ function openDealBeveragePicker(deal, options){
 }
 
 function bindPOSEvents(app){
+  app.querySelectorAll('[data-pos-pane]').forEach(el=>el.onclick=()=>{ view.posPane=el.getAttribute('data-pos-pane')==='cart'?'cart':'menu'; render(); });
   app.querySelectorAll('[data-cat]').forEach(el=>el.onclick=()=>{ view.posCatFilter = el.getAttribute('data-cat'); render(); });
   const posSearch = document.getElementById('posProductSearch');
   if(posSearch){
@@ -4729,7 +5037,7 @@ function bindPOSEvents(app){
   bind('posTip','tip',Number); bind('posPayment','paymentMethod'); bind('posCashReceived','cashReceived',Number);
 
   const clearBtn = document.getElementById('clearCartBtn');
-  if(clearBtn) clearBtn.onclick = ()=>{ view.posCart=[]; view.posOrder={}; render(); };
+  if(clearBtn) clearBtn.onclick = ()=>{ view.posCart=[]; view.posOrder={}; view.posPane='menu'; render(); };
 
   const placeBtn = document.getElementById('placeOrderBtn');
   if(placeBtn) placeBtn.onclick = ()=>placeOrder();
@@ -4828,7 +5136,7 @@ async function placeOrder(){
       toast('Save was sent, but the server could not confirm this order in Order History. Check the database/API file path.');
       return;
     }
-    view.posCart=[]; view.posOrder={};
+    view.posCart=[]; view.posOrder={}; view.posPane='menu';
     const savedOrder=state.orders.find(x=>String(x.id)===String(order.id))||order;
     render();
     toast('Order '+savedOrder.orderNumber+' accepted and saved');
@@ -6128,6 +6436,7 @@ function bindSettingsEvents(app){
       window.__bunkrDeviceViewListener=true;
     }
     document.addEventListener('visibilitychange',()=>{ if(!document.hidden) refreshHistoryOnReturn(); });
+    document.addEventListener('keydown',e=>{ if(e.key==='Escape' && view.mobileMenuOpen && !view.modal) setMobileMenu(false); });
     render();
   }catch(e){
     console.error(e);

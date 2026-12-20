@@ -11,8 +11,12 @@ net sales (items − discounts) − food cost − platform commission − operat
 expenses − waste − food-prepared cancellation losses. An order can be
 cancelled as "Not Prepared" (ingredients restocked) or "Food Prepared" (no
 restock; its food cost is recorded as a loss).
-A Desktop / Mobile / Auto layout switch (saved per device) makes it usable on
-phones and tablets.
+A Desktop / Mobile / Auto layout switch (saved per device, under Options)
+picks the layout. On phones the app uses a mobile layout: a top bar, a bottom
+tab bar (Home, New Order, Orders, Inventory, More), a slide-in menu with every
+section, tables shown as cards, and a POS that switches between the menu and
+the order with a running cart bar. Auto picks it for screens up to 760px wide
+and for phones held sideways. The desktop layout is unchanged.
 
 ### Customer CRM matching
 
