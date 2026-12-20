@@ -396,6 +396,7 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
   @page{margin:0;size:auto;}
   html,body{margin:0 !important;padding:0 !important;width:100% !important;background:#fff !important;}
   body.printing > *:not(#print-area){display:none !important;}
+  html,body,body.printing{overflow:visible !important;height:auto !important;min-height:0 !important;}
   body.printing{background:#fff;color:#000;}
   #print-area{
     display:block !important;
@@ -610,8 +611,8 @@ body.device-mobile .toast{font-size:13px;}
 
 
 /* ---------- Mobile rebuild layer: layout hardening ---------- */
-  html, body { width:100%; max-width:100%; overflow-x:hidden; }
-  body.device-mobile { overflow-x:hidden; }
+  /* FIX: was applied to ALL devices; overflow on html/body breaks position:sticky (sidebar) and clips printing on desktop. Mobile only. */
+  body.device-mobile { width:100%; max-width:100%; overflow-x:hidden; }
   body.device-mobile #app,
   body.device-mobile .main,
   body.device-mobile .content { width:100%; max-width:100%; min-width:0; }
