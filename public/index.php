@@ -993,20 +993,24 @@ function uid(prefix){ return prefix+"_"+Date.now().toString(36)+Math.random().to
 function todayISO(){ return localISODate(new Date()); }
 function localTimeInputValue(){ const d=new Date(); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
 function nowTimeStr(){ return new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); }
+// Read a stored order time: "19:30", "19:30:45", "07:30 PM", "7:05 p.m.",
+// "12:15 am". Returns {hour,minute,second} on a 24-hour clock, or null.
+function parseClockTime(raw){
+  const m=String(raw||'').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?$/i);
+  if(!m) return null;
+  let hour=Number(m[1]);
+  if(m[4]){ hour=hour%12; if(m[4].toLowerCase()==='p') hour+=12; }
+  return {hour, minute:Number(m[2]), second:Number(m[3]||0)};
+}
 // Convert stored date + locale-formatted time (including 12-hour AM/PM)
 // into a sortable numeric timestamp. Never sort display-time strings alphabetically.
 function orderDateTimeValue(record){
   const date=String(record?.date||'');
   const raw=String(record?.time||'').trim();
-  const m=raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || !m) return Date.parse(date+' '+raw)||0;
-  let hour=Number(m[1]);
-  const minute=Number(m[2]);
-  const second=Number(m[3]||0);
-  const meridiem=(m[4]||'').toUpperCase();
-  if(meridiem){ hour=hour%12; if(meridiem==='PM') hour+=12; }
+  const t=parseClockTime(raw);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || !t) return Date.parse(date+' '+raw)||0;
   const [year,month,day]=date.split('-').map(Number);
-  return Date.UTC(year,month-1,day,hour,minute,second);
+  return Date.UTC(year,month-1,day,t.hour,t.minute,t.second);
 }
 // Extract numeric sequence from order numbers such as ORD-1039.
 function orderSequenceValue(order){
@@ -1014,14 +1018,16 @@ function orderSequenceValue(order){
   return match ? Number(match[1]) : 0;
 }
 // Assign after-midnight orders to the previous restaurant business date.
+// A backdated order (entered later with "Change order date") belongs to the
+// date that was chosen: its stored time is when it was typed in, not when it
+// was served, so it must not move it to the previous day.
 function businessDateForRecord(record){
  const date=String(record?.date||''), raw=String(record?.time||'00:00').trim(), start=String(state?.settings?.businessDayStart||'17:00');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
- const match=raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
- if(!match) return date;
- let hour=Number(match[1]); const minute=Number(match[2]); const meridiem=(match[3]||'').toUpperCase();
- if(meridiem){hour=hour%12;if(meridiem==='PM')hour+=12;}
- const time=String(hour).padStart(2,'0')+':'+String(minute).padStart(2,'0');
+ if(record?.entryType==='Backdated') return date;
+ const t=parseClockTime(raw);
+ if(!t) return date;
+ const time=String(t.hour).padStart(2,'0')+':'+String(t.minute).padStart(2,'0');
  if(time<start){const d=new Date(date+'T12:00:00');d.setDate(d.getDate()-1);return localISODate(d);}
  return date;
 }
@@ -4016,11 +4022,12 @@ function renderExpenses(){
   const list = [...state.expenses].sort((a,b)=>b.date.localeCompare(a.date));
   const today=todayISO();
   const todayTotal = state.expenses.filter(e=>e.date===today).reduce((s,e)=>s+Number(e.amount),0);
+  // Calendar month to date, like "Today's Expenses" beside it (this page lists expenses by their date).
   const monthTotal = state.expenses.filter(e=>inRange(e.date,"month",{})).reduce((s,e)=>s+Number(e.amount),0);
   return `
   <div class="grid g3" style="margin-bottom:16px;">
     <div class="stat-card accent"><div class="label">Today's Expenses</div><div class="value small">${fmtMoney(todayTotal)}</div></div>
-    <div class="stat-card"><div class="label">Last 30 Days</div><div class="value small">${fmtMoney(monthTotal)}</div></div>
+    <div class="stat-card"><div class="label">This Month</div><div class="value small">${fmtMoney(monthTotal)}</div></div>
     <div class="stat-card"><div class="label">Total Entries</div><div class="value small">${state.expenses.length}</div></div>
   </div>
   <div class="panel">
@@ -4066,7 +4073,7 @@ function renderWaste(){
   <div class="grid g3" style="margin-bottom:16px;">
     <div class="stat-card bad"><div class="label">Total Waste Cost</div><div class="value small">${fmtMoney(totalCost)}</div></div>
     <div class="stat-card"><div class="label">Waste Entries</div><div class="value small">${state.waste.length}</div></div>
-    <div class="stat-card"><div class="label">This Month</div><div class="value small">${fmtMoney(state.waste.filter(w=>inRange(w.date,'month',{})).reduce((s,w)=>s+w.cost,0))}</div></div>
+    <div class="stat-card"><div class="label">This Month</div><div class="value small">${fmtMoney(state.waste.filter(w=>inRange(w.date,'month',{})).reduce((s,w)=>s+Number(w.cost||0),0))}</div></div>
   </div>
   <div class="panel">
     <div class="panel-head"><h3>Waste Log</h3><div class="btn-row">${listSearchHTML('waste','Search ingredient, reason, notes…')}<button class="btn primary" id="addWasteBtn">+ Log Waste</button></div></div>
@@ -4128,13 +4135,8 @@ function renderPL(){
 ================================================================== */
 function renderReports(){
   const range=view.repRange||"month", custom=view.repCustom||{from:null,to:null};
-  const orders=financialPeriodOrders(range,custom), extras=financialPeriodExtras(range,custom), f=calculateProfitSummary(orders,extras);
-  const byDay={},byItem={},byCat={},byChannel={},byPay={};
-  orders.forEach(o=>{
-    const day=businessDateForRecord(o), sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));
-    byDay[day]=(byDay[day]||0)+sale; byChannel[o.channel]=(byChannel[o.channel]||0)+sale; byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+sale;
-    (o.items||[]).forEach(it=>{const qty=Number(it.qty||0),rev=Number(it.price||0)*qty; if(!byItem[it.name])byItem[it.name]={qty:0,rev:0};byItem[it.name].qty+=qty;byItem[it.name].rev+=rev;const mi=getMenuItem(it.menuItemId),cat=mi?mi.category:"Other";byCat[cat]=(byCat[cat]||0)+rev;});
-  });
+  // Same calculation as the CSV export and the printed report.
+  const f=salesReportData(), {orders,byDay,byItem,byCat,byChannel,byPay}=f;
   const days=Object.keys(byDay).sort(),maxDay=Math.max(1,...Object.values(byDay));
   const itemRows=Object.entries(byItem).sort((a,b)=>b[1].rev-a[1].rev);
   const periodLabel=range==="today"?"Business Day":range==="week"?"This Week":range==="month"?"This Month":range==="yesterday"?"Yesterday":"Custom Range";
@@ -4574,7 +4576,7 @@ function salesReportData(){
   const range=view.repRange||"month",custom=view.repCustom||{from:null,to:null};
   const orders=financialPeriodOrders(range,custom),extras=financialPeriodExtras(range,custom),f=calculateProfitSummary(orders,extras);
   const byDay={},byItem={},byCat={},byChannel={},byPay={};
-  orders.forEach(o=>{const day=businessDateForRecord(o),sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));byDay[day]=(byDay[day]||0)+sale;byChannel[o.channel]=(byChannel[o.channel]||0)+sale;byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+sale;(o.items||[]).forEach(it=>{if(!byItem[it.name])byItem[it.name]={qty:0,rev:0};byItem[it.name].qty+=Number(it.qty||0);byItem[it.name].rev+=Number(it.price||0)*Number(it.qty||0);const mi=getMenuItem(it.menuItemId),cat=mi?mi.category:"Other";byCat[cat]=(byCat[cat]||0)+Number(it.price||0)*Number(it.qty||0);});});
+  orders.forEach(o=>{const day=businessDateForRecord(o),sale=Math.max(0,Number(o.subtotal||0)-Number(o.discountAmount||0));byDay[day]=(byDay[day]||0)+sale;byChannel[o.channel]=(byChannel[o.channel]||0)+sale;byPay[o.paymentMethod]=(byPay[o.paymentMethod]||0)+sale;(o.items||[]).forEach(it=>{if(!byItem[it.name])byItem[it.name]={qty:0,rev:0};byItem[it.name].qty+=Number(it.qty||0);byItem[it.name].rev+=Number(it.price||0)*Number(it.qty||0);const mi=getMenuItem(it.menuItemId),cat=it.dealId?"DEALS":(mi?mi.category:"Other");byCat[cat]=(byCat[cat]||0)+Number(it.price||0)*Number(it.qty||0);});});
   return {orders,byDay,byItem,byCat,byChannel,byPay,...f};
 }
 
@@ -4656,7 +4658,7 @@ function exportSalesSummaryCSV(){
   Object.entries(d.byPay).sort((a,b)=>b[1]-a[1]).forEach(([method,total])=>{
     rows.push(["Sales by Payment Method",method,"",Number(total||0).toFixed(2)]);
   });
-  downloadFile("sales-summary-"+todayISO()+".csv","\\uFEFF"+toCSV(rows),"text/csv;charset=utf-8");
+  downloadFile("sales-summary-"+todayISO()+".csv","\uFEFF"+toCSV(rows),"text/csv;charset=utf-8");
 }
 
 function previewSalesReport(){
