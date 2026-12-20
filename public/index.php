@@ -721,6 +721,30 @@ body.device-mobile .toast{font-size:13px;}
   body.device-mobile .topbar-title { font-size:18px; }
 }
 
+/* ---------- Searchable pickers and list search boxes ---------- */
+.select-search{position:relative;min-width:0;}
+input.select-search-input{margin:0;}
+.select-search-results{
+  margin-top:6px;max-height:240px;overflow-y:auto;overscroll-behavior:contain;
+  background:#1b1b21;border:1px solid #36363f;border-radius:9px;padding:4px;box-shadow:0 12px 30px rgba(0,0,0,.35);
+}
+.select-search-results[hidden]{display:none;}
+.select-search-option{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
+  padding:9px 11px;margin:0;border:0;border-radius:6px;background:transparent;color:var(--text);
+  text-align:left;font-size:13px;cursor:pointer;
+}
+.select-search-option > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;}
+.select-search-option > small{flex:0 0 auto;font-size:11px;color:var(--text-faint);white-space:nowrap;}
+.select-search-option:hover,.select-search-option.is-highlighted{background:rgba(255,106,42,.15);color:#fff;}
+.select-search-option.is-selected{outline:1px solid rgba(216,255,79,.3);}
+.select-search-empty{padding:12px;text-align:center;color:var(--text-faint);font-size:12px;}
+input.list-search{width:260px !important;max-width:100%;margin:0;}
+[data-list-item][hidden],[data-list-follow][hidden]{display:none !important;}
+.list-search-empty{padding:18px;text-align:center;}
+body.device-mobile .select-search-option{min-height:44px;font-size:15px;}
+body.device-mobile .select-search-results{max-height:min(300px,45vh);}
+
 /* ==========================================================================
    Mobile app layer. Applies only in the mobile layout (body.device-mobile),
    so the desktop layout is unchanged. Comes last so it overrides the older
@@ -963,7 +987,7 @@ const MOVEMENT_TYPES = ["Purchase","Sale/Recipe Deduction","Order Cancellation R
 /* ---------------- state ---------------- */
 let state = null;
 let saveTimer = null;
-const view = { nav:"dashboard", dashboardRange:"today", dashboardCustom:{from:null,to:null}, posCart:[], posOrder:{}, posCatFilter:"All", posSearch:"", menuSearch:"", menuCatFilter:"All", plRange:"today", plCustom:{from:null,to:null}, ordersFilter:{}, ownerFilter:"All", invSort:"name", modal:null };
+const view = { listSearch:{}, nav:"dashboard", dashboardRange:"today", dashboardCustom:{from:null,to:null}, posCart:[], posOrder:{}, posCatFilter:"All", posSearch:"", menuSearch:"", menuCatFilter:"All", plRange:"today", plCustom:{from:null,to:null}, ordersFilter:{}, ownerFilter:"All", invSort:"name", modal:null };
 
 function uid(prefix){ return prefix+"_"+Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 function todayISO(){ return localISODate(new Date()); }
@@ -1208,6 +1232,8 @@ async function startFresh(){
 }
 
 function resetCurrentPage(){
+  // List search boxes on this page (keys start with the page name).
+  Object.keys(view.listSearch||{}).forEach(k=>{ if(k===view.nav||k.startsWith(view.nav+'-')) delete view.listSearch[k]; });
   if(view.nav==="pos"){
     view.posCart=[]; view.posPane="menu";
     view.posOrder={};
@@ -1568,6 +1594,128 @@ function prepareMobileLayout(root){
     if(card.querySelector('button,input,select,textarea,table,.btn-row')) card.classList.add('m-span');
   });
 }
+// Searchable picker for a <select> with many options (ingredients, menu items,
+// suppliers). The <select> stays in the form, hidden, and always holds a valid
+// choice, so the code that reads it is unchanged; choosing an option fires its
+// "change" event. Typing filters the options by name (every word must match). Leaving
+// the box keeps the chosen option: an exact name is selected, anything else
+// goes back to the current choice, and an empty box clears it only when the
+// select has an empty option (e.g. "— Select —").
+function makeSelectSearchable(select, opts={}){
+  if(!select || select.dataset.searchable) return;
+  select.dataset.searchable='1';
+  const norm=s=>String(s||'').toLowerCase().replace(/\s+/g,' ').trim();
+  const box=document.createElement('div');
+  box.className='select-search';
+  const input=document.createElement('input');
+  input.type='search'; input.className='select-search-input'; input.autocomplete='off'; input.spellcheck=false;
+  input.placeholder=opts.placeholder||'Type to search…';
+  const label=select.closest('.field')?.querySelector('label');
+  input.setAttribute('aria-label',label?label.textContent.trim():input.placeholder);
+  input.setAttribute('role','combobox'); input.setAttribute('aria-autocomplete','list'); input.setAttribute('aria-expanded','false');
+  const list=document.createElement('div');
+  list.className='select-search-results'; list.hidden=true; list.setAttribute('role','listbox');
+  list.id='ss_'+Math.random().toString(36).slice(2,10); input.setAttribute('aria-controls',list.id);
+  select.parentNode.insertBefore(box,select);
+  box.appendChild(input); box.appendChild(list); box.appendChild(select);
+  select.hidden=true; select.tabIndex=-1;
+  // data-detail is shown in grey beside the name; data-keywords are extra search words (not shown).
+  const options=()=>[...select.options].filter(o=>o.value!=='').map(o=>({value:o.value,label:o.textContent.trim(),detail:o.dataset.detail||'',keywords:o.dataset.keywords||''}));
+  const hasEmpty=()=>[...select.options].some(o=>o.value==='');
+  const labelFor=v=>{ const o=[...select.options].find(o=>o.value===v); return o&&o.value!==''?o.textContent.trim():''; };
+  let shown=[], highlighted=0;
+  const matches=()=>{
+    const q=norm(input.value), all=options();
+    if(!q || q===norm(labelFor(select.value))) return all;
+    const words=q.split(' ');
+    return all.filter(o=>{ const hay=norm(o.label+' '+o.keywords); return words.every(w=>hay.includes(w)); });
+  };
+  const close=()=>{ list.hidden=true; input.setAttribute('aria-expanded','false'); };
+  const renderList=()=>{
+    shown=matches();
+    if(!shown.length){ list.innerHTML='<div class="select-search-empty">No matches</div>'; }
+    else{
+      highlighted=Math.max(0,Math.min(highlighted,shown.length-1));
+      list.innerHTML=shown.map((o,i)=>`<button type="button" class="select-search-option${i===highlighted?' is-highlighted':''}${o.value===select.value?' is-selected':''}" role="option" aria-selected="${o.value===select.value}" data-index="${i}"><span>${esc(o.label)}</span>${o.detail?`<small>${esc(o.detail)}</small>`:''}</button>`).join('');
+    }
+    list.hidden=false; input.setAttribute('aria-expanded','true');
+    const h=list.querySelector('.is-highlighted'); if(h) h.scrollIntoView({block:'nearest'});
+  };
+  const fireChange=()=>select.dispatchEvent(new Event('change',{bubbles:true}));
+  const choose=o=>{ if(!o) return; const changed=select.value!==o.value; select.value=o.value; input.value=o.label; close(); if(changed) fireChange(); };
+  const commitOrRevert=()=>{
+    const q=norm(input.value);
+    if(!q && hasEmpty()){ input.value=''; if(select.value!==''){ select.value=''; fireChange(); } return; }
+    const exact=options().find(o=>norm(o.label)===q);
+    if(exact){ choose(exact); return; }
+    input.value=labelFor(select.value);
+  };
+  input.value=labelFor(select.value);
+  input.addEventListener('focus',()=>{ highlighted=Math.max(0,options().findIndex(o=>o.value===select.value)); renderList(); input.select(); });
+  input.addEventListener('input',()=>{ highlighted=0; renderList(); });
+  input.addEventListener('keydown',e=>{
+    if(e.key==='ArrowDown'){ e.preventDefault(); if(list.hidden){ renderList(); return; } highlighted=Math.min(shown.length-1,highlighted+1); renderList(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); if(list.hidden){ renderList(); return; } highlighted=Math.max(0,highlighted-1); renderList(); }
+    else if(e.key==='Enter'){ e.preventDefault(); if(!list.hidden && shown.length) choose(shown[highlighted]); }
+    // Escape closes the list and keeps the current choice. preventDefault also
+    // stops the browser's own "clear the search box" action on Escape.
+    else if(e.key==='Escape'){ e.preventDefault(); if(!list.hidden){ e.stopPropagation(); close(); } input.value=labelFor(select.value); }
+  });
+  // Clicking or tapping the box again reopens the list.
+  input.addEventListener('click',()=>{ if(list.hidden) renderList(); });
+  // Keep focus in the box while an option is tapped or clicked.
+  list.addEventListener('mousedown',e=>e.preventDefault());
+  list.addEventListener('click',e=>{ const b=e.target.closest('[data-index]'); if(b) choose(shown[Number(b.dataset.index)]); });
+  input.addEventListener('blur',()=>{ close(); commitOrRevert(); });
+  // For code that sets select.value directly afterwards.
+  select._searchRefresh=()=>{ input.value=labelFor(select.value); };
+}
+
+// Search box for a long list on a page. It hides the rows/cards that do not
+// match, without re-rendering, so typing never loses focus. Mark the list with
+// data-list-scope="key", each row/card with data-list-item, and a row that
+// belongs to the one before it (e.g. payment history) with data-list-follow.
+// Buttons and form controls are not searched.
+function listSearchHTML(key, placeholder){
+  const value=(view.listSearch&&view.listSearch[key])||'';
+  return `<input type="search" class="list-search" data-list-search="${esc(key)}" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off" spellcheck="false">`;
+}
+function listItemText(el){
+  let text='';
+  const walk=n=>{
+    if(n.nodeType===3){ text+=' '+n.nodeValue; return; }
+    if(n.nodeType!==1 || n.matches('button,select,option,input,textarea,script,style')) return;
+    n.childNodes.forEach(walk);
+  };
+  walk(el);
+  return text.toLowerCase().replace(/\s+/g,' ');
+}
+function applyListSearch(root, key){
+  const q=String((view.listSearch&&view.listSearch[key])||'').toLowerCase().replace(/\s+/g,' ').trim();
+  const words=q?q.split(' '):[];
+  root.querySelectorAll(`[data-list-scope="${CSS.escape(key)}"]`).forEach(scope=>{
+    let total=0, shown=0, lastVisible=true;
+    scope.querySelectorAll('[data-list-item],[data-list-follow]').forEach(el=>{
+      if(el.hasAttribute('data-list-follow')){ el.hidden=!lastVisible; return; }
+      total++;
+      const ok=!words.length || (txt=>words.every(w=>txt.includes(w)))(listItemText(el));
+      el.hidden=!ok; lastVisible=ok; if(ok) shown++;
+    });
+    let note=scope.nextElementSibling && scope.nextElementSibling.classList.contains('list-search-empty') ? scope.nextElementSibling : null;
+    if(total && !shown){
+      if(!note){ note=document.createElement('div'); note.className='list-search-empty empty'; scope.insertAdjacentElement('afterend',note); }
+      note.textContent=`No matches for “${q}”.`;
+    }else if(note) note.remove();
+  });
+}
+function bindListSearches(root){
+  view.listSearch ||= {};
+  root.querySelectorAll('[data-list-search]').forEach(input=>{
+    const key=input.getAttribute('data-list-search');
+    input.oninput=()=>{ view.listSearch[key]=input.value; applyListSearch(root,key); };
+    applyListSearch(root,key);
+  });
+}
 const MOBILE_TABS=[
   {k:"dashboard",label:"Home",icon:"dashboard"},
   {k:"pos",label:"New Order",icon:"pos"},
@@ -1615,6 +1763,7 @@ function render(){
     `;
     app.innerHTML = html;
     prepareMobileLayout(app);
+    bindListSearches(app);
     const newSidebar = app.querySelector('.sidebar');
     if(newSidebar) newSidebar.scrollTop = sidebarScrollTop;
     const newNav = app.querySelector('.nav');
@@ -1794,16 +1943,16 @@ function renderCredits(){
  const selected=view.creditAccountFilter||'';const account=accounts.find(a=>a.key===selected);const shown=account?rows.filter(c=>creditAccountKey(c)===selected):rows;
  const due=accounts.reduce((a,c)=>a+c.balance,0),paid=accounts.reduce((a,c)=>a+c.paid,0);
  return `<div class="grid g3" style="margin-bottom:16px"><div class="stat-card accent"><div class="label">Total Outstanding</div><div class="value">${fmtMoney(due)}</div></div><div class="stat-card ok"><div class="label">Total Payments Collected</div><div class="value">${fmtMoney(paid)}</div></div><div class="stat-card"><div class="label">Separate Customer Accounts</div><div class="value">${accounts.length}</div></div></div>
- <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Customer Accounts</h3><span class="foot-note">Each person has an independent running account.</span></div><div class="tbl-wrap"><table><thead><tr><th>Account / Person</th><th class="num">Total Credit</th><th class="num">Payments</th><th class="num">Remaining Balance</th><th>Transactions</th><th></th></tr></thead><tbody>
- ${accounts.map(a=>`<tr style="${selected===a.key?'background:rgba(255,106,42,.08)':''}"><td><b>${esc(a.name)}</b><div class="foot-note">${esc(a.phone||'')}</div></td><td class="num">${fmtMoney(a.total)}</td><td class="num">${fmtMoney(a.paid)}</td><td class="num"><b>${fmtMoney(a.balance)}</b></td><td class="num">${a.records.length}</td><td><div class="btn-row" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap;"><button class="btn sm ${selected===a.key?'primary':'ghost'}" data-credit-account="${esc(a.key)}">${selected===a.key?'Opened':'Open Account'}</button><button class="btn sm danger" type="button" data-delete-credit-account="${esc(a.key)}" title="Delete this customer account and its credit history">Delete</button></div></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No customer accounts yet.</td></tr>'}
+ <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Customer Accounts</h3><span class="foot-note">Each person has an independent running account.</span><div class="btn-row">${listSearchHTML('credits-accounts','Search name or phone…')}</div></div><div class="tbl-wrap" data-list-scope="credits-accounts"><table><thead><tr><th>Account / Person</th><th class="num">Total Credit</th><th class="num">Payments</th><th class="num">Remaining Balance</th><th>Transactions</th><th></th></tr></thead><tbody>
+ ${accounts.map(a=>`<tr data-list-item style="${selected===a.key?'background:rgba(255,106,42,.08)':''}"><td><b>${esc(a.name)}</b><div class="foot-note">${esc(a.phone||'')}</div></td><td class="num">${fmtMoney(a.total)}</td><td class="num">${fmtMoney(a.paid)}</td><td class="num"><b>${fmtMoney(a.balance)}</b></td><td class="num">${a.records.length}</td><td><div class="btn-row" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap;"><button class="btn sm ${selected===a.key?'primary':'ghost'}" data-credit-account="${esc(a.key)}">${selected===a.key?'Opened':'Open Account'}</button><button class="btn sm danger" type="button" data-delete-credit-account="${esc(a.key)}" title="Delete this customer account and its credit history">Delete</button></div></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No customer accounts yet.</td></tr>'}
  </tbody></table></div></div>
  <div class="panel" style="margin-bottom:18px"><div class="panel-head"><h3>Add Credit Record</h3><span class="foot-note">POS orders paid by Credit are added automatically.</span></div><div class="panel-body"><div class="form-grid">
  <div class="field"><label>Customer / Account</label><input id="creditName" placeholder="Customer or company"></div><div class="field"><label>Phone</label><input id="creditPhone" placeholder="Optional"></div>
  <div class="field"><label>Amount (Rs.)</label><input id="creditAmount" type="number" min="0.01" step="0.01"></div><div class="field"><label>Date</label><input id="creditDate" type="date" value="${todayISO()}"></div>
  <div class="field" style="grid-column:1/-1"><label>Reference / Notes</label><input id="creditNote" placeholder="Invoice or details"></div></div><button class="btn primary" id="addCreditBtn">+ Save Credit</button></div></div>
- <div class="panel"><div class="panel-head"><h3>${account?esc(account.name)+' — Account Ledger':'All Credit Transactions'}</h3>${account?'<button class="btn sm ghost" id="clearCreditAccount">Show All Accounts</button>':''}</div>${account?`<div class="panel-body"><div class="field-row" style="align-items:end;max-width:820px;margin:0;"><div class="field" style="margin:0;"><label>Receive payment for this account (balance ${fmtMoney(account.balance)})</label><input type="number" id="creditAccountPaymentAmount" min="0.01" max="${account.balance}" step="0.01" placeholder="Enter payment amount"></div><div class="field" style="margin:0;"><label>Received into</label><select id="creditAccountPaymentAccount"><option>Cash</option><option>Bank</option></select></div><button class="btn primary" id="receiveCreditAccountPayment" type="button">Receive Account Payment</button></div><div class="foot-note">Payment is automatically applied to the oldest unpaid credit entries first.</div></div>`:''}<div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Reference</th><th class="num">Credit</th><th class="num">Paid</th><th class="num">Balance</th><th>Receive Payment</th></tr></thead><tbody>
- ${shown.map(c=>`<tr><td>${fmtDate(c.createdDate)} ${esc(c.createdTime||'')}</td><td><b>${esc(c.name||'')}</b><div class="foot-note">${esc(c.phone||c.orderNumber||'')}</div></td><td>${esc(c.reference||'')}</td><td class="num">${fmtMoney(c.amount)}</td><td class="num">${fmtMoney(c.paid)}</td><td class="num"><b>${fmtMoney(c.balance)}</b></td><td>${Number(c.balance)>0?`<div style="display:flex;gap:5px;min-width:260px;flex-wrap:wrap"><input type="number" min="0.01" max="${Number(c.balance)}" step="0.01" placeholder="Amount" data-credit-amount="${esc(c.id)}"><select data-credit-account-choice="${esc(c.id)}" style="width:86px"><option>Cash</option><option>Bank</option></select><button class="btn sm primary" data-credit-pay="${esc(c.id)}">Receive</button></div>`:'<span class="badge ok2">Cleared</span>'}</td></tr>
- ${c.payments?.length?`<tr><td colspan="7"><details><summary>Payment history (${c.payments.length})</summary>${c.payments.map(p=>`<div class="foot-note" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${fmtDate(p.date)} · ${fmtMoney(p.amount)} · <select data-credit-payment-account="${esc(c.id)}|${esc(p.id)}"><option value="" ${!p.receivingAccount?'selected':''}>Unassigned</option><option value="Cash" ${p.receivingAccount==='Cash'?'selected':''}>Cash</option><option value="Bank" ${p.receivingAccount==='Bank'?'selected':''}>Bank</option></select></div>`).join('')}</details></td></tr>`:''}`).join('')||'<tr><td colspan="7" class="empty">No credit transactions for this account.</td></tr>'}
+ <div class="panel"><div class="panel-head"><h3>${account?esc(account.name)+' — Account Ledger':'All Credit Transactions'}</h3><div class="btn-row">${listSearchHTML('credits-tx','Search name, phone, reference…')}${account?'<button class="btn sm ghost" id="clearCreditAccount">Show All Accounts</button>':''}</div></div>${account?`<div class="panel-body"><div class="field-row" style="align-items:end;max-width:820px;margin:0;"><div class="field" style="margin:0;"><label>Receive payment for this account (balance ${fmtMoney(account.balance)})</label><input type="number" id="creditAccountPaymentAmount" min="0.01" max="${account.balance}" step="0.01" placeholder="Enter payment amount"></div><div class="field" style="margin:0;"><label>Received into</label><select id="creditAccountPaymentAccount"><option>Cash</option><option>Bank</option></select></div><button class="btn primary" id="receiveCreditAccountPayment" type="button">Receive Account Payment</button></div><div class="foot-note">Payment is automatically applied to the oldest unpaid credit entries first.</div></div>`:''}<div class="tbl-wrap" data-list-scope="credits-tx"><table><thead><tr><th>Date</th><th>Customer</th><th>Reference</th><th class="num">Credit</th><th class="num">Paid</th><th class="num">Balance</th><th>Receive Payment</th></tr></thead><tbody>
+ ${shown.map(c=>`<tr data-list-item><td>${fmtDate(c.createdDate)} ${esc(c.createdTime||'')}</td><td><b>${esc(c.name||'')}</b><div class="foot-note">${esc(c.phone||c.orderNumber||'')}</div></td><td>${esc(c.reference||'')}</td><td class="num">${fmtMoney(c.amount)}</td><td class="num">${fmtMoney(c.paid)}</td><td class="num"><b>${fmtMoney(c.balance)}</b></td><td>${Number(c.balance)>0?`<div style="display:flex;gap:5px;min-width:260px;flex-wrap:wrap"><input type="number" min="0.01" max="${Number(c.balance)}" step="0.01" placeholder="Amount" data-credit-amount="${esc(c.id)}"><select data-credit-account-choice="${esc(c.id)}" style="width:86px"><option>Cash</option><option>Bank</option></select><button class="btn sm primary" data-credit-pay="${esc(c.id)}">Receive</button></div>`:'<span class="badge ok2">Cleared</span>'}</td></tr>
+ ${c.payments?.length?`<tr data-list-follow><td colspan="7"><details><summary>Payment history (${c.payments.length})</summary>${c.payments.map(p=>`<div class="foot-note" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${fmtDate(p.date)} · ${fmtMoney(p.amount)} · <select data-credit-payment-account="${esc(c.id)}|${esc(p.id)}"><option value="" ${!p.receivingAccount?'selected':''}>Unassigned</option><option value="Cash" ${p.receivingAccount==='Cash'?'selected':''}>Cash</option><option value="Bank" ${p.receivingAccount==='Bank'?'selected':''}>Bank</option></select></div>`).join('')}</details></td></tr>`:''}`).join('')||'<tr><td colspan="7" class="empty">No credit transactions for this account.</td></tr>'}
  </tbody></table></div></div>`;
 }
 function bindCreditEvents(app){
@@ -2620,10 +2769,10 @@ function renderOwnerOrders(){
     </div>
   </div>
   <div class="panel" style="margin-top:18px;">
-    <div class="panel-head"><h3>Owner Order Log</h3><select id="ownerOrderFilter" style="width:180px;"><option value="All" ${filter==="All"?'selected':''}>All Owners</option>${OWNER_NAMES.map(n=>`<option value="${esc(n)}" ${filter===n?'selected':''}>${esc(n)}</option>`).join("")}</select></div>
-    <div class="tbl-wrap"><table>
+    <div class="panel-head"><h3>Owner Order Log</h3><div class="btn-row">${listSearchHTML('ownerOrders','Search order # or item…')}<select id="ownerOrderFilter" style="width:180px;"><option value="All" ${filter==="All"?'selected':''}>All Owners</option>${OWNER_NAMES.map(n=>`<option value="${esc(n)}" ${filter===n?'selected':''}>${esc(n)}</option>`).join("")}</select></div></div>
+    <div class="tbl-wrap" data-list-scope="ownerOrders"><table>
       <thead><tr><th>Order</th><th>Date/Time</th><th>Owner</th><th>Items</th><th class="num">Retail Value</th><th class="num">Owner Cost</th><th>Status</th><th></th></tr></thead>
-      <tbody>${list.length?list.map(o=>`<tr><td class="mono">${esc(o.orderNumber)}</td><td>${fmtDate(o.date)} ${esc(o.time||"")}</td><td><b>${esc(o.ownerName)}</b></td><td>${o.items.map(i=>`${esc(i.name)} ×${i.qty}`).join(", ")}</td><td class="num">${fmtMoney(o.subtotal||0)}</td><td class="num" style="color:var(--warn)">${fmtMoney(o.ownerCost||o.cogs||0)}</td><td>${statusBadge(o.status)}</td><td><button class="btn sm ghost" data-open-order="${esc(o.id)}">Open</button></td></tr>`).join(""):`<tr><td colspan="8" class="empty">No owner orders recorded yet.</td></tr>`}</tbody>
+      <tbody>${list.length?list.map(o=>`<tr data-list-item><td class="mono">${esc(o.orderNumber)}</td><td>${fmtDate(o.date)} ${esc(o.time||"")}</td><td><b>${esc(o.ownerName)}</b></td><td>${o.items.map(i=>`${esc(i.name)} ×${i.qty}`).join(", ")}</td><td class="num">${fmtMoney(o.subtotal||0)}</td><td class="num" style="color:var(--warn)">${fmtMoney(o.ownerCost||o.cogs||0)}</td><td>${statusBadge(o.status)}</td><td><button class="btn sm ghost" data-open-order="${esc(o.id)}">Open</button></td></tr>`).join(""):`<tr><td colspan="8" class="empty">No owner orders recorded yet.</td></tr>`}</tbody>
     </table></div>
   </div>
   <div class="panel" style="margin-top:18px;"><div class="panel-head"><h3>Payment History</h3></div><div class="tbl-wrap"><table>
@@ -2755,7 +2904,7 @@ function renderDeals(){
     <div class="foot-note">Deal cost uses the base products' saved costs. If beverage choices are enabled, the selected drink's cost is added to that order's actual COGS and its recipe is deducted from inventory.</div>`;
 }
 function dealDraftRowHTML(line,idx){
-  const options=state.menu.map(m=>`<option value="${esc(m.id)}" ${String(line.menuItemId)===String(m.id)?'selected':''}>${esc(m.name)} — Cost ${fmtMoney(menuItemFoodCost(m))}</option>`).join("");
+  const options=state.menu.map(m=>`<option value="${esc(m.id)}" ${String(line.menuItemId)===String(m.id)?'selected':''} data-detail="Cost ${esc(fmtMoney(menuItemFoodCost(m)))}">${esc(m.name)}</option>`).join("");
   return `<div class="card" data-deal-row="${idx}" style="padding:11px;margin-bottom:9px;">
     <div class="field-row" style="align-items:flex-end;">
       <div class="field" style="flex:3;"><label>Menu Product</label><select class="deal-product"><option value="">Select a menu item</option>${options}</select></div>
@@ -3143,7 +3292,7 @@ function renderDeals(){
     <div class="foot-note">Deal cost uses each menu product's saved manual cost, or its recipe ingredient cost when no manual cost is set. Changing a menu product's cost automatically updates its deals.</div>`;
 }
 function dealDraftRowHTML(line,idx){
-  const options=state.menu.map(m=>`<option value="${esc(m.id)}" ${String(line.menuItemId)===String(m.id)?'selected':''}>${esc(m.name)} — Cost ${fmtMoney(menuItemFoodCost(m))}</option>`).join("");
+  const options=state.menu.map(m=>`<option value="${esc(m.id)}" ${String(line.menuItemId)===String(m.id)?'selected':''} data-detail="Cost ${esc(fmtMoney(menuItemFoodCost(m)))}">${esc(m.name)}</option>`).join("");
   return `<div class="card" data-deal-row="${idx}" style="padding:11px;margin-bottom:9px;">
     <div class="field-row" style="align-items:flex-end;">
       <div class="field" style="flex:3;"><label>Menu Product</label><select class="deal-product"><option value="">Select a menu item</option>${options}</select></div>
@@ -3195,6 +3344,7 @@ function openDealModal(existing){
       }
       function bindRows(){
         rows.querySelectorAll(".deal-product,.deal-qty").forEach(el=>{el.onchange=updatePreview;el.oninput=updatePreview;});
+        rows.querySelectorAll(".deal-product").forEach(sel=>makeSelectSearchable(sel,{placeholder:'Search menu item…'}));
         rows.querySelectorAll("[data-remove-deal-row]").forEach(btn=>btn.onclick=()=>{
           syncRows();draft.items.splice(Number(btn.dataset.removeDealRow),1);rebuild();
         });
@@ -3344,8 +3494,8 @@ function bindRecipeIngredientPicker(row,onChoose){
 function renderRecipes(){
   return `
   <div class="panel">
-    <div class="panel-head"><h3>Food Cost Breakdown</h3><div class="btn-row"><span class="faint" style="font-size:11.5px;">Costs recalculate automatically from current ingredient prices</span><button class="btn primary" id="addRecipeBtn">+ Add Recipe</button></div></div>
-    <div class="tbl-wrap"><table>
+    <div class="panel-head"><h3>Food Cost Breakdown</h3><div class="btn-row">${listSearchHTML('recipes','Search menu item or ingredient…')}<span class="faint" style="font-size:11.5px;">Costs recalculate automatically from current ingredient prices</span><button class="btn primary" id="addRecipeBtn">+ Add Recipe</button></div></div>
+    <div class="tbl-wrap" data-list-scope="recipes"><table>
       <thead><tr><th>Menu Item</th><th>Recipe</th><th class="num">Price</th><th class="num">Food Cost</th><th class="num">Food Cost %</th><th class="num">Gross Profit</th><th class="num">Margin</th><th></th></tr></thead>
       <tbody>
       ${state.menu.map(m=>{
@@ -3354,7 +3504,7 @@ function renderRecipes(){
         const profit = m.price-cost;
         const margin = m.price? profit/m.price*100 : 0;
         const costText = fmtMoney(cost);
-        return `<tr>
+        return `<tr data-list-item>
           <td><b>${esc(m.name)}</b></td>
           <td class="dim" style="font-size:11.5px;">${(m.recipe||[]).map(r=>{const ing=getIngredient(r.ingredientId);return `${r.qty}${r.unit} ${ing?esc(ing.name):'?'}`;}).join(", ")}</td>
           <td class="num">${fmtMoney(m.price)}</td>
@@ -3708,7 +3858,7 @@ function purchaseFormHTML(){
     <div class="field"><label>Invoice # (optional)</label><input type="text" id="pfInvoice"></div>
   </div>
   <div class="field"><label>Supplier</label>
-    <select id="pfSupplier"><option value="">— Select —</option>${state.suppliers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
+    <select id="pfSupplier"><option value="">— Select —</option>${state.suppliers.map(s=>`<option value="${esc(s.id)}" data-detail="${esc(s.phone||'')}" data-keywords="${esc(s.phone||'')} ${esc(s.contact||'')}">${esc(s.name)}</option>`).join("")}</select>
   </div>
   <div class="field"><label>Ingredient</label>
     <div class="purchase-ingredient-picker" id="pfIngredientPicker">
@@ -3827,12 +3977,12 @@ function bindPurchaseIngredientPicker(wrap, initialId=""){
 ================================================================== */
 function renderSuppliers(){
   return `
-  <div class="panel-head" style="background:transparent;border:none;padding:0 0 12px 0;"><div></div><button class="btn primary" id="addSupplierBtn">+ Add Supplier</button></div>
-  <div class="grid g3">
+  <div class="panel-head" style="background:transparent;border:none;padding:0 0 12px 0;"><div></div><div class="btn-row">${listSearchHTML('suppliers','Search supplier, contact, phone…')}<button class="btn primary" id="addSupplierBtn">+ Add Supplier</button></div></div>
+  <div class="grid g3" data-list-scope="suppliers">
   ${state.suppliers.map(s=>{
     const purchases = state.purchases.filter(p=>p.supplierId===s.id);
     const total = purchases.reduce((sum,p)=>sum+p.total,0);
-    return `<div class="card">
+    return `<div class="card" data-list-item>
       <div style="font-family:var(--serif);font-size:16px;">${esc(s.name)}</div>
       <div class="dim" style="font-size:12.5px;margin-top:4px;">${esc(s.contact||'')} ${s.phone?'· '+esc(s.phone):''}</div>
       <div class="faint" style="font-size:11.5px;margin-top:6px;">${esc(s.address||'')}</div>
@@ -3874,11 +4024,11 @@ function renderExpenses(){
     <div class="stat-card"><div class="label">Total Entries</div><div class="value small">${state.expenses.length}</div></div>
   </div>
   <div class="panel">
-    <div class="panel-head"><h3>Expenses</h3><div class="btn-row"><button class="btn ghost" id="exportExpCsv">Export CSV</button><button class="btn primary" id="addExpenseBtn">+ Add Expense</button></div></div>
-    <div class="tbl-wrap"><table>
+    <div class="panel-head"><h3>Expenses</h3><div class="btn-row">${listSearchHTML('expenses','Search description, category, vendor…')}<button class="btn ghost" id="exportExpCsv">Export CSV</button><button class="btn primary" id="addExpenseBtn">+ Add Expense</button></div></div>
+    <div class="tbl-wrap" data-list-scope="expenses"><table>
       <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th>Payment</th><th>Vendor</th><th>Recurring</th><th></th></tr></thead>
       <tbody>
-      ${list.length? list.map(e=>`<tr>
+      ${list.length? list.map(e=>`<tr data-list-item>
         <td>${fmtDate(e.date)}</td><td>${esc(e.category)}</td><td class="dim">${esc(e.description||'')}</td>
         <td class="num">${fmtMoney(e.amount)}</td><td>${esc(e.paymentMethod||'')}<div class="foot-note">${fmtMoney(e.paidAmount??e.amount)} paid · ${esc(e.paymentAccount||moneyAccountForMethod(e.paymentMethod)||'Account unassigned')}</div></td><td>${esc(e.supplier||'—')}</td><td>${e.recurring?'Yes':'—'}</td>
         <td><button class="btn sm danger" data-delete-expense="${e.id}">Delete</button></td>
@@ -3919,11 +4069,11 @@ function renderWaste(){
     <div class="stat-card"><div class="label">This Month</div><div class="value small">${fmtMoney(state.waste.filter(w=>inRange(w.date,'month',{})).reduce((s,w)=>s+w.cost,0))}</div></div>
   </div>
   <div class="panel">
-    <div class="panel-head"><h3>Waste Log</h3><button class="btn primary" id="addWasteBtn">+ Log Waste</button></div>
-    <div class="tbl-wrap"><table>
+    <div class="panel-head"><h3>Waste Log</h3><div class="btn-row">${listSearchHTML('waste','Search ingredient, reason, notes…')}<button class="btn primary" id="addWasteBtn">+ Log Waste</button></div></div>
+    <div class="tbl-wrap" data-list-scope="waste"><table>
       <thead><tr><th>Date</th><th>Ingredient</th><th class="num">Qty</th><th>Reason</th><th class="num">Cost</th><th>Notes</th></tr></thead>
       <tbody>
-      ${list.length? list.map(w=>{const ing=getIngredient(w.ingredientId); return `<tr><td>${fmtDate(w.date)}</td><td>${ing?esc(ing.name):'—'}</td><td class="num">${fmtNum(w.qty,2)} ${w.unit}</td><td>${esc(w.reason)}</td><td class="num">${fmtMoney(w.cost)}</td><td class="dim">${esc(w.notes||'')}</td></tr>`;}).join("") : `<tr><td colspan="6" class="empty">No waste logged yet — good.</td></tr>`}
+      ${list.length? list.map(w=>{const ing=getIngredient(w.ingredientId); return `<tr data-list-item><td>${fmtDate(w.date)}</td><td>${ing?esc(ing.name):'—'}</td><td class="num">${fmtNum(w.qty,2)} ${w.unit}</td><td>${esc(w.reason)}</td><td class="num">${fmtMoney(w.cost)}</td><td class="dim">${esc(w.notes||'')}</td></tr>`;}).join("") : `<tr><td colspan="6" class="empty">No waste logged yet — good.</td></tr>`}
       </tbody></table></div>
   </div>`;
 }
@@ -3931,7 +4081,7 @@ function wasteFormHTML(){
   return `
   <div class="field-row">
     <div class="field"><label>Date</label><input type="date" id="wfDate" value="${todayISO()}"></div>
-    <div class="field"><label>Ingredient</label><select id="wfIngredient">${state.ingredients.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join("")}</select></div>
+    <div class="field"><label>Ingredient</label><select id="wfIngredient">${state.ingredients.map(i=>`<option value="${esc(i.id)}" data-detail="${esc(fmtNum(i.currentStock,2)+' '+i.unit)} in stock">${esc(i.name)}</option>`).join("")}</select></div>
   </div>
   <div class="field-row">
     <div class="field"><label>Quantity</label><input type="number" id="wfQty" min="0" value="0"></div>
@@ -5915,6 +6065,7 @@ function openPurchaseEditModal(purchase){
       wrap.querySelector('#pfDate').value=draft.date||todayISO();
       wrap.querySelector('#pfInvoice').value=draft.invoiceNumber||"";
       wrap.querySelector('#pfSupplier').value=draft.supplierId||"";
+      makeSelectSearchable(wrap.querySelector('#pfSupplier'),{placeholder:'Search supplier…'});
       wrap.querySelector('#pfIngredient').value=draft.ingredientId||"";
       bindPurchaseIngredientPicker(wrap, draft.ingredientId||"");
       wrap.querySelector('#pfQty').value=draft.qty||0;
@@ -6017,6 +6168,7 @@ function openPurchaseModal(){
         wrap.querySelector('#pfPrice').value = qty>0 ? (total/qty).toFixed(2) : "0.00";
       }
       bindPurchaseIngredientPicker(wrap);
+      makeSelectSearchable(wrap.querySelector('#pfSupplier'),{placeholder:'Search supplier…'});
       wrap.querySelector('#pfQty').addEventListener('input',()=>{
         if(priceEditSource === "total") updateUnitFromTotal();
         else updateTotalFromUnit();
@@ -6154,12 +6306,19 @@ function openWasteModal(){
     foot:`<button class="btn ghost" id="wCancel">Cancel</button><button class="btn primary" id="wSave">Save & Deduct Stock</button>`,
     onMount:(wrap)=>{
       wrap.querySelector('#wCancel').onclick=closeModal;
+      // The unit starts as the chosen ingredient's own unit (it can still be changed).
+      const ingSelect=wrap.querySelector('#wfIngredient'), unitSelect=wrap.querySelector('#wfUnit');
+      const matchUnit=()=>{ const ing=getIngredient(ingSelect.value); if(ing && [...unitSelect.options].some(o=>o.value===ing.unit)) unitSelect.value=ing.unit; };
+      ingSelect.addEventListener('change',matchUnit);
+      matchUnit();
+      makeSelectSearchable(ingSelect,{placeholder:'Search ingredient…'});
       wrap.querySelector('#wSave').onclick=()=>{
         const ingredientId = wrap.querySelector('#wfIngredient').value;
         const qty = Number(wrap.querySelector('#wfQty').value)||0;
         const unit = wrap.querySelector('#wfUnit').value;
-        if(qty<=0){ toast("Enter a quantity greater than zero"); return; }
         const ing = getIngredient(ingredientId);
+        if(!ing){ toast("Choose an ingredient"); return; }
+        if(qty<=0){ toast("Enter a quantity greater than zero"); return; }
         mutate(()=>{
           const convQty = convert(qty,unit,ing.unit);
           ing.currentStock -= convQty;
