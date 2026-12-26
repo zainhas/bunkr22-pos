@@ -2808,7 +2808,7 @@ function orderDetailHTML(order){
     <div class="card"><div class="faint" style="font-size:11px;">Placed</div><div>${fmtDate(order.date)}</div><div class="dim" style="font-size:12px;">${order.time}</div></div>
   </div>
   <table style="margin-bottom:10px;"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
-  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
+  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${dealContentsHTML(i,'font-size:11px;')}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
   <div class="tot-row"><span>Subtotal</span><span class="num">${fmtMoney(order.subtotal)}</span></div>
   <div class="tot-row"><span>Discount</span><span class="num">− ${fmtMoney(order.discountAmount)}</span></div>
   <div class="tot-row"><span>Tax</span><span class="num">+ ${fmtMoney(order.taxAmount)}</span></div>
@@ -5027,7 +5027,7 @@ function renderPOS(){
       <div class="ticket-lines">
         ${cart.length? cart.map((l,idx)=>`
           <div class="ticket-line">
-            <div class="tl-name">${esc(l.name)}${l.beverageSelection?`<div class="notes" style="margin-top:2px;">Beverage: ${esc(l.beverageSelection)}</div>`:''}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
+            <div class="tl-name">${esc(l.name)}${dealContentsHTML(l,'font-size:11px;margin-top:2px;')}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
               <input type="text" placeholder="add item note…" data-line-note="${idx}" value="${esc(l.notes||'')}" style="margin-top:5px;font-size:11.5px;padding:5px 7px;">
             </div>
             <div class="qty-ctrl">
@@ -5082,31 +5082,63 @@ function renderPOS(){
     </div>
   </div>`;
 }
-function addDealToCart(deal, beverage){
-  const baseCost=dealCost(deal);
-  const beverageCost=beverage?menuItemFoodCost(beverage):0;
-  const snapshot=(deal.items||[]).map(line=>{const m=getMenuItem(line.menuItemId);return {name:m?.name||"Deal product",qty:Number(line.qty)||0,recipe:JSON.parse(JSON.stringify(m?.recipe||[]))};});
-  if(beverage) snapshot.push({name:beverage.name,qty:1,recipe:JSON.parse(JSON.stringify(beverage.recipe||[]))});
-  view.posCart.push({dealId:deal.id,menuItemId:"",name:deal.name,beverageSelection:beverage?beverage.name:"",beverageMenuItemId:beverage?.id||"",dealSnapshot:snapshot,dealCostSnapshot:baseCost+beverageCost,basePrice:Number(deal.price)||0,price:Number(deal.price)||0,qty:1,notes:"",modifiers:[]});
+// A product counts as a drink or dip by its menu category (the name is only
+// checked for products that have no category).
+function dealChoiceKind(m){
+  const cat=String(m?.category||'').trim().toLowerCase();
+  const text=(!cat||cat==='uncategorized')?String(m?.name||'').toLowerCase():cat;
+  if(/\b(dips?|sauces?)\b/.test(text)) return 'Dip';
+  if(/\b(drinks?|beverages?|sodas?)\b/.test(text)) return 'Drink';
+  return '';
+}
+// One slot for every drink and dip included in the deal (quantity 2 = 2 slots).
+function dealChoiceSlots(deal){
+  const slots=[];
+  const allowedDrinks=(deal.beverageOptions||[]).map(String);
+  const available=(kind)=>(state.menu||[]).filter(m=>m.available!==false && dealChoiceKind(m)===kind);
+  const drinkOptions=()=>{ const list=(state.menu||[]).filter(m=>m.available!==false && allowedDrinks.includes(String(m.id))); return list.length?list:available('Drink'); };
+  (deal.items||[]).forEach(line=>{
+    const m=getMenuItem(line.menuItemId), kind=dealChoiceKind(m);
+    if(!kind) return;
+    for(let i=0;i<(Number(line.qty)||0);i++) slots.push({kind,options:kind==='Drink'?drinkOptions():available('Dip')});
+  });
+  // Older deals that only have a list of beverage choices still ask for one.
+  if(!slots.some(x=>x.kind==='Drink') && allowedDrinks.length){
+    const options=(state.menu||[]).filter(m=>m.available!==false && allowedDrinks.includes(String(m.id)));
+    if(options.length) slots.push({kind:'Drink',options});
+  }
+  return slots;
+}
+function addDealToCart(deal, chosen){
+  const products=new Map(); // menu item id -> {item, qty}
+  const include=(m,qty,id)=>{ const key=String(m?.id||id); const p=products.get(key)||{item:m,qty:0}; p.qty+=qty; products.set(key,p); };
+  // Fixed products of the deal; its drinks and dips come from the choices.
+  (deal.items||[]).forEach(line=>{ const m=getMenuItem(line.menuItemId); if(!dealChoiceKind(m)) include(m,Number(line.qty)||0,line.menuItemId); });
+  (chosen||[]).forEach(m=>include(m,1));
+  const list=[...products.values()];
+  const snapshot=list.map(p=>({name:p.item?.name||"Deal product",qty:p.qty,recipe:JSON.parse(JSON.stringify(p.item?.recipe||[]))}));
+  const cost=list.reduce((sum,p)=>sum+(p.item?menuItemFoodCost(p.item):0)*p.qty,0);
+  view.posCart.push({dealId:deal.id,menuItemId:"",name:deal.name,dealSnapshot:snapshot,dealCostSnapshot:cost,basePrice:Number(deal.price)||0,price:Number(deal.price)||0,qty:1,notes:"",modifiers:[]});
   render();
 }
-function openDealBeveragePicker(deal, options){
-  const available=options.filter(m=>m && m.available!==false);
-  const unavailable=options.filter(m=>!m || m.available===false);
-  if(!available.length){toast("No enabled beverage choices are configured for this deal.");return;}
-  openModal({title:"Choose Beverage — "+deal.name,wide:true,
-    body:`<div class="foot-note" style="margin-bottom:12px;">Select the customer's preferred beverage for this deal.</div>
-      <div class="grid g2" style="gap:8px;">${available.map((m,i)=>`<label class="card" style="display:flex;align-items:center;gap:10px;padding:12px;cursor:pointer;"><input type="radio" name="dealBeverageChoice" value="${esc(m.id)}" ${i===0?'checked':''}><span><b>${esc(m.name)}</b><div class="faint">${fmtMoney(menuItemFoodCost(m))} product cost</div></span></label>`).join('')}</div>
-      ${unavailable.length?`<div class="foot-note" style="margin-top:10px;color:var(--bad);">Out of stock: ${unavailable.map(m=>esc(m.name)).join(', ')}</div>`:''}`,
-    foot:`<button class="btn ghost" id="cancelDealBeverage">Cancel</button><button class="btn primary" id="confirmDealBeverage">Add Deal to Order</button>`,
+function openDealChoicePicker(deal, slots){
+  const missing=slots.find(x=>!x.options.length);
+  if(missing){toast('No available '+missing.kind.toLowerCase()+' products in the menu.');return;}
+  const count=kind=>slots.filter(x=>x.kind===kind).length;
+  const summary=['Drink','Dip'].filter(count).map(k=>count(k)+' '+k.toLowerCase()+(count(k)>1?'s':'')).join(' and ');
+  const seen={};
+  openModal({title:"Choose "+summary+" — "+deal.name,wide:true,
+    body:`<div class="foot-note" style="margin-bottom:12px;">This deal includes ${summary}. Select each one.</div>`+
+      slots.map((slot,i)=>{ seen[slot.kind]=(seen[slot.kind]||0)+1;
+        return `<div class="field"><label>${slot.kind} ${seen[slot.kind]} of ${count(slot.kind)}</label><select data-deal-slot="${i}">${slot.options.length>1?'<option value="">— Select —</option>':''}${slot.options.map(m=>`<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>`;
+      }).join(''),
+    foot:`<button class="btn ghost" id="cancelDealChoice">Cancel</button><button class="btn primary" id="confirmDealChoice">Add Deal to Order</button>`,
     onMount:wrap=>{
-      wrap.querySelector('#cancelDealBeverage').onclick=closeModal;
-      wrap.querySelector('#confirmDealBeverage').onclick=()=>{
-        const selectedId=wrap.querySelector('input[name="dealBeverageChoice"]:checked')?.value;
-        const beverage=available.find(m=>String(m.id)===String(selectedId));
-        if(!beverage){toast('Choose a beverage first.');return;}
-        if(!beverage || beverage.available===false){toast('That beverage is no longer available.');return;}
-        closeModal();addDealToCart(deal,beverage);
+      wrap.querySelector('#cancelDealChoice').onclick=closeModal;
+      wrap.querySelector('#confirmDealChoice').onclick=()=>{
+        const chosen=slots.map((slot,i)=>{ const id=wrap.querySelector(`[data-deal-slot="${i}"]`)?.value; return slot.options.find(m=>String(m.id)===String(id)); });
+        if(chosen.some(m=>!m)){toast('Choose every drink and dip first.');return;}
+        closeModal();addDealToCart(deal,chosen);
       };
     }
   });
@@ -5128,9 +5160,9 @@ function bindPOSEvents(app){
   app.querySelectorAll('[data-add-deal]').forEach(el=>el.onclick=()=>{
     const d=getDeal(el.getAttribute('data-add-deal'));
     if(!d || !dealCanFulfil(d,1)) { toast("Deal unavailable: check product availability and stock."); return; }
-    const options=(d.beverageOptions||[]).map(id=>getMenuItem(id)).filter(m=>m && m.available!==false);
-    if(options.length){ openDealBeveragePicker(d,options); return; }
-    addDealToCart(d,null);
+    const slots=dealChoiceSlots(d);
+    if(slots.length){ openDealChoicePicker(d,slots); return; }
+    addDealToCart(d,[]);
   });
   app.querySelectorAll('[data-add-item]').forEach(el=>el.onclick=()=>{
     const m = getMenuItem(el.getAttribute('data-add-item'));
