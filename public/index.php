@@ -427,15 +427,11 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
   .print-doc .receipt-footer{font-size:11px !important;line-height:1.25 !important;}
   .print-doc .receipt-header img{max-width:70% !important;max-height:70px !important;width:auto !important;height:auto !important;object-fit:contain;}
   .print-doc hr{border:none;border-top:1px dashed #000;margin:6px 0;}
-  /* Columns size to their content. A fixed 73%/27% split let any right-hand
-     value wider than 27% (amounts from Rs. 10,000, customer names, payment
-     names) run past the receipt's right edge and off the paper, and made
-     three-column tables 127% wide. */
   .print-doc table{
     width:100% !important;
     max-width:100% !important;
     border-collapse:collapse;
-    table-layout:auto;
+    table-layout:fixed;
     font-size:10px;
   }
   .print-doc td,.print-doc th{
@@ -445,26 +441,17 @@ label{font-size:10.5px;color:#8c877e;display:block;margin-bottom:5px;letter-spac
     overflow-wrap:anywhere;
     word-break:break-word;
   }
-  /* Right-hand values wrap between words if they must; amounts never split
-     because printDoc() joins the currency symbol to the number. */
   .print-doc td.right,.print-doc th.right{
-    width:auto;
+    width:27%;
     text-align:right;
-    white-space:normal;
-    overflow-wrap:break-word;
+    white-space:nowrap;
+    overflow-wrap:normal;
     word-break:normal;
-    padding-left:6px;
   }
-  /* Same gap in the mobile layout, whose receipt-cell rule is more specific. */
-  body.device-mobile .print-doc td.right,body.device-mobile .print-doc th.right{padding-left:6px;}
+  .print-doc td:first-child:not(.right),.print-doc th:first-child:not(.right){width:73%;}
   .print-doc img{max-width:100% !important;height:auto !important;}
 }
-.print-doc{font-family:var(--mono);}
-/* Label on the left, value on the right; if both do not fit, the value moves
-   to the next line whole instead of being split or cut off. */
-.print-doc .split-row{display:flex;justify-content:space-between;flex-wrap:wrap;column-gap:6px;}
-.print-doc .split-row > span{white-space:nowrap;}
-.print-doc .split-row > span:first-child{white-space:normal;}.print-doc .center{text-align:center;}.print-doc .right{text-align:right;}.print-doc .bold{font-weight:700;}.print-doc hr{border:none;border-top:1px dashed var(--border);margin:8px 0;}.receipt-preview-shell{display:flex;justify-content:center;align-items:flex-start;background:#0d0d10;border:1px solid var(--border-soft);border-radius:12px;padding:22px;overflow:auto;}.receipt-preview-paper{background:#fff;color:#111;box-shadow:0 16px 45px rgba(0,0,0,.45);padding:12px 10px;min-height:220px;box-sizing:border-box;}.receipt-preview-paper .print-doc{font-family:var(--mono);color:#111;width:100%;max-width:none;margin:0;padding:0;font-size:11px;line-height:1.35;}.receipt-preview-paper .print-doc table{width:100%;border-collapse:collapse;font-size:11px;}.receipt-preview-paper .print-doc td,.receipt-preview-paper .print-doc th{padding:2px 0;border:none;color:#111;}.receipt-preview-paper .print-doc hr{border:none;border-top:1px dashed #555;margin:8px 0;}.receipt-preview-paper .print-doc .center{text-align:center;}.receipt-preview-paper .print-doc .right{text-align:right;}.receipt-preview-paper .print-doc .bold{font-weight:700;}.receipt-preview-meta{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:12px;font-size:11px;color:var(--text-dim);} .sales-report-preview-paper{background:#fff;color:#111;box-shadow:0 16px 45px rgba(0,0,0,.45);padding:28px;box-sizing:border-box;width:820px;max-width:100%;}.sales-report-preview-paper .print-doc{max-width:none;width:100%;font-family:var(--sans);color:#111;}
+.print-doc{font-family:var(--mono);}.print-doc .center{text-align:center;}.print-doc .right{text-align:right;}.print-doc .bold{font-weight:700;}.print-doc hr{border:none;border-top:1px dashed var(--border);margin:8px 0;}.receipt-preview-shell{display:flex;justify-content:center;align-items:flex-start;background:#0d0d10;border:1px solid var(--border-soft);border-radius:12px;padding:22px;overflow:auto;}.receipt-preview-paper{background:#fff;color:#111;box-shadow:0 16px 45px rgba(0,0,0,.45);padding:12px 10px;min-height:220px;box-sizing:border-box;}.receipt-preview-paper .print-doc{font-family:var(--mono);color:#111;width:100%;max-width:none;margin:0;padding:0;font-size:11px;line-height:1.35;}.receipt-preview-paper .print-doc table{width:100%;border-collapse:collapse;font-size:11px;}.receipt-preview-paper .print-doc td,.receipt-preview-paper .print-doc th{padding:2px 0;border:none;color:#111;}.receipt-preview-paper .print-doc hr{border:none;border-top:1px dashed #555;margin:8px 0;}.receipt-preview-paper .print-doc .center{text-align:center;}.receipt-preview-paper .print-doc .right{text-align:right;}.receipt-preview-paper .print-doc .bold{font-weight:700;}.receipt-preview-meta{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:12px;font-size:11px;color:var(--text-dim);} .sales-report-preview-paper{background:#fff;color:#111;box-shadow:0 16px 45px rgba(0,0,0,.45);padding:28px;box-sizing:border-box;width:820px;max-width:100%;}.sales-report-preview-paper .print-doc{max-width:none;width:100%;font-family:var(--sans);color:#111;}
 .foot-note{font-size:11px;color:var(--text-faint);margin-top:8px;}.mono{font-family:var(--mono);}.dim{color:var(--text-dim);}.faint{color:var(--text-faint);}.right{text-align:right;}.center{text-align:center;}.recipe-row{display:grid;grid-template-columns:minmax(220px,2fr) minmax(90px,1fr) 82px auto;gap:8px;align-items:start;margin-bottom:8px;}
 .recipe-ingredient-picker{position:relative;min-width:0;}
 .recipe-ingredient-picker input[type="search"]{width:100%;margin:0;}
@@ -2821,7 +2808,7 @@ function orderDetailHTML(order){
     <div class="card"><div class="faint" style="font-size:11px;">Placed</div><div>${fmtDate(order.date)}</div><div class="dim" style="font-size:12px;">${order.time}</div></div>
   </div>
   <table style="margin-bottom:10px;"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
-  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
+  <tbody>${order.items.map(i=>`<tr><td>${esc(i.name)}${(i.modifiers||[]).length?`<div class="faint" style="font-size:11px;">${esc(i.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}${i.notes?`<div class="faint" style="font-size:11px;">${esc(i.notes)}</div>`:''}</td><td class="num">${i.qty}</td><td class="num">${fmtMoney(i.price)}</td><td class="num">${fmtMoney(i.price*i.qty)}</td></tr>`).join("")}</tbody></table>
   <div class="tot-row"><span>Subtotal</span><span class="num">${fmtMoney(order.subtotal)}</span></div>
   <div class="tot-row"><span>Discount</span><span class="num">− ${fmtMoney(order.discountAmount)}</span></div>
   <div class="tot-row"><span>Tax</span><span class="num">+ ${fmtMoney(order.taxAmount)}</span></div>
@@ -4296,17 +4283,7 @@ function renderModal(){
 /* ==================================================================
    PRINTING
 ================================================================== */
-// Keep "Rs. 1,234.00" together in printouts: the space after the currency
-// symbol becomes a non-breaking space (and a negative sign is joined to it),
-// so an amount is never split across two lines and its column makes room for it.
-function keepAmountsTogether(html){
-  const cur=String(state?.settings?.currencySymbol||'Rs.').trim();
-  if(!cur) return String(html);
-  // A word joiner (U+2060, invisible) also stops a break after a minus sign: "-Rs. 12,700.00".
-  return String(html).split('-'+cur).join('-\u2060'+cur).split(cur+' ').join(cur+'\u00a0');
-}
 function printDoc(html){
-  html=keepAmountsTogether(html);
   const area=document.getElementById('print-area');
   if(!area) return;
 
@@ -4337,13 +4314,12 @@ function printDoc(html){
       overflow-wrap:anywhere !important;
       word-break:break-word !important;
     }
-    /* Header and footer use the same width as the receipt body. They used to
-       be set to the full roll width (58mm on a 48mm print area) or slightly
-       wider than the body, so their right side could not be printed. */
+    /* On 57.5/58mm rolls, keep the receipt body at 48mm, but make the
+       logo/header and footer use the full 58mm roll and center them. */
     #print-area .print-doc .receipt-header,
     #print-area .print-doc .receipt-footer{
-      width:auto !important;
-      max-width:100% !important;
+      width:${(selectedWidth==='57.5mm' || selectedWidth==='58mm') ? '58mm' : printableWidth} !important;
+      max-width:none !important;
       margin-left:0 !important;
       margin-right:0 !important;
       box-sizing:border-box !important;
@@ -4352,7 +4328,7 @@ function printDoc(html){
     #print-area .print-doc .receipt-header img{
       display:block !important;
       width:auto !important;
-      max-width:100% !important;
+      max-width:56mm !important;
       max-height:70px !important;
       margin:0 auto !important;
       object-fit:contain !important;
@@ -4370,6 +4346,20 @@ function printDoc(html){
     setTimeout(()=>document.body.classList.remove('printing'), 800);
   }, 80);
 }
+// Products inside a deal line, with quantities for the whole line. Uses the
+// copy saved with the order, so later edits to the deal do not change reprints.
+function dealContents(it){
+  if(!it.dealId) return [];
+  const lines=it.dealSnapshot || (getDeal(it.dealId)?.items||[]).map(l=>({name:getMenuItem(l.menuItemId)?.name||'Deal product',qty:l.qty}));
+  return lines.map(l=>(Number(l.qty)||0)*(Number(it.qty)||0)+'× '+l.name);
+}
+// The chosen beverage is already one of the saved products, so it is only
+// printed separately when there is no product list to show.
+function dealContentsHTML(it,style){
+  const lines=dealContents(it);
+  if(!lines.length && it.beverageSelection) lines.push('Beverage: '+it.beverageSelection);
+  return lines.map(t=>`<div style="${style}">${esc(t)}</div>`).join('');
+}
 function kotHTML(order){
   return `
   <div class="center bold" style="font-size:14px;">KITCHEN ORDER TICKET</div>
@@ -4380,7 +4370,7 @@ function kotHTML(order){
   <tr><td>Time</td><td class="right">${order.time}</td></tr>
   <tr><td>Channel</td><td class="right">${esc(order.channel||'')}</td></tr>${order.platformOrderNumber?`<tr><td>Foodpanda Order #</td><td class="right bold">${esc(order.platformOrderNumber)}</td></tr>`:''}</table>
   <hr>
-  ${order.items.map(it=>`<div style="margin-bottom:6px;"><b>${it.qty} × ${esc(it.name)}</b>${it.beverageSelection?`<div style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="padding-left:10px;">Seasoning: ${esc(it.modifiers.map(x=>x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(', '))}</div>`:''}${it.notes?`<div style="padding-left:10px;">- ${esc(it.notes)}</div>`:''}</div>`).join("")}
+  ${order.items.map(it=>`<div style="margin-bottom:6px;"><b>${it.qty} × ${esc(it.name)}</b>${dealContentsHTML(it,'padding-left:10px;')}${(it.modifiers||[]).length?`<div style="padding-left:10px;">Seasoning: ${esc(it.modifiers.map(x=>x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(', '))}</div>`:''}${it.notes?`<div style="padding-left:10px;">- ${esc(it.notes)}</div>`:''}</div>`).join("")}
   ${order.notes?`<hr><div>Kitchen notes: ${esc(order.notes)}</div>`:''}
   <hr>
   <div class="center" style="font-size:10px;">Printed ${new Date().toLocaleString()}</div>
@@ -4394,22 +4384,22 @@ function receiptHTML(order){
   const contact=`${s.receiptShowAddress!==false&&s.address?`<div class="center" style="font-size:10px;">${esc(s.address)}</div>`:''}${s.receiptShowPhone!==false&&s.phone?`<div class="center" style="font-size:10px;">${esc(s.phone)}</div>`:''}`;
   const header=`<div class="receipt-header">${logo}${restaurant}${contact}</div>`;
   const meta=`<table><tr><td>Order #</td><td class="right">${esc(order.orderNumber)}</td></tr><tr><td>Date/Time</td><td class="right">${fmtDate(order.date)}<br>${esc(order.time||'')}</td></tr><tr><td>Channel</td><td class="right">${esc(order.channel||'')}</td></tr>${order.platformOrderNumber?`<tr><td>Foodpanda Order #</td><td class="right">${esc(order.platformOrderNumber)}</td></tr>`:''}${order.customerName?`<tr><td>Customer</td><td class="right">${esc(order.customerName)}</td></tr>`:''}${order.customerPhone?`<tr><td>Phone</td><td class="right">${esc(order.customerPhone)}</td></tr>`:''}${order.address?`<tr><td colspan="2">Address: ${esc(order.address)}</td></tr>`:''}</table>`;
-  const items=order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;padding-left:8px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;padding-left:8px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('');
+  const items=order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${dealContentsHTML(it,'font-size:9px;padding-left:8px;')}${(it.modifiers||[]).length?`<div style="font-size:9px;padding-left:8px;">${esc(it.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('');
   // Customer receipt: retain original menu prices and subtotal, disclose only
   // the discount percentage (not the discount amount), then show final payable total.
   const receiptSubtotal=Number(order.subtotal)||0;
   const receiptDiscount=Number(order.discountAmount)||0;
   const receiptDiscountPercent=receiptSubtotal>0 ? (receiptDiscount/receiptSubtotal*100) : 0;
-  const discountPercentLabel=receiptDiscount>0 ? `${fmtNum(receiptDiscountPercent,1).replace(/\.0$/,'')}%` : '';
+  const discountPercentLabel=receiptDiscount>0 ? `${fmtNum(receiptDiscountPercent,1).replace(/\\.0$/,'')}%` : '';
   const totals=`<table><tr><td>Subtotal</td><td class="right">${fmtMoney(receiptSubtotal)}</td></tr>${receiptDiscount>0?`<tr><td>Discount (${discountPercentLabel})</td><td class="right">Applied</td></tr>`:''}${order.taxAmount?`<tr><td>Tax</td><td class="right">${fmtMoney(order.taxAmount)}</td></tr>`:''}${order.serviceAmount?`<tr><td>Service</td><td class="right">${fmtMoney(order.serviceAmount)}</td></tr>`:''}${order.deliveryCharge?`<tr><td>Delivery</td><td class="right">${fmtMoney(order.deliveryCharge)}</td></tr>`:''}${order.tip?`<tr><td>Tip</td><td class="right">${fmtMoney(order.tip)}</td></tr>`:''}<tr><td class="bold">TOTAL</td><td class="right bold">${fmtMoney(order.total)}</td></tr>${s.receiptShowPayment!==false?`<tr><td>Payment</td><td class="right">${esc(order.paymentMethod||'')}</td></tr>`:''}</table>`;
   const footer=s.receiptShowFooter!==false&&s.receiptFooter?`<div class="receipt-footer center">${esc(s.receiptFooter)}</div>`:'';
 
   if(layout==='compact'){
-    return `<div style="font-size:10px;line-height:1.2;">${header}<hr><div class="split-row"><span class="bold">#${esc(order.orderNumber)}</span><span>${fmtDate(order.date)} ${esc(order.time||'')}</span></div><div>${esc(order.channel||'')}${order.platformOrderNumber?' · FP #'+esc(order.platformOrderNumber):''}${order.customerName?' · '+esc(order.customerName):''}</div><hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}</div>`;
+    return `<div style="font-size:10px;line-height:1.2;">${header}<hr><div style="display:flex;justify-content:space-between;"><span class="bold">#${esc(order.orderNumber)}</span><span>${fmtDate(order.date)} ${esc(order.time||'')}</span></div><div>${esc(order.channel||'')}${order.platformOrderNumber?' · FP #'+esc(order.platformOrderNumber):''}${order.customerName?' · '+esc(order.customerName):''}</div><hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}</div>`;
   }
 
   if(layout==='minimal'){
-    return `<div style="font-size:10px;line-height:1.25;"><div class="receipt-header">${restaurant}</div><div class="center" style="font-size:9px;">#${esc(order.orderNumber)} · ${fmtDate(order.date)} ${esc(order.time||'')}</div>${order.platformOrderNumber?`<div class="center" style="font-size:9px;font-weight:700;">Foodpanda Order # ${esc(order.platformOrderNumber)}</div>`:''}<hr><table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${it.beverageSelection?`<div style="font-size:9px;">Beverage: ${esc(it.beverageSelection)}</div>`:''}${(it.modifiers||[]).length?`<div style="font-size:9px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('')}</table><hr><div class="split-row"><span>Subtotal</span><span>${fmtMoney(receiptSubtotal)}</span></div>${receiptDiscount>0?`<div class="split-row"><span>Discount (${discountPercentLabel})</span><span>Applied</span></div>`:''}<div class="split-row" style="font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${fmtMoney(order.total)}</span></div><div class="center" style="font-size:9px;margin-top:6px;">${esc(order.paymentMethod||'')}</div>${footer?`<hr>${footer}`:''}</div>`;
+    return `<div style="font-size:10px;line-height:1.25;"><div class="receipt-header">${restaurant}</div><div class="center" style="font-size:9px;">#${esc(order.orderNumber)} · ${fmtDate(order.date)} ${esc(order.time||'')}</div>${order.platformOrderNumber?`<div class="center" style="font-size:9px;font-weight:700;">Foodpanda Order # ${esc(order.platformOrderNumber)}</div>`:''}<hr><table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}${dealContentsHTML(it,'font-size:9px;padding-left:8px;')}${(it.modifiers||[]).length?`<div style="font-size:9px;">${esc(it.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}</td><td class="right">${fmtMoney(it.price*it.qty)}</td></tr>`).join('')}</table><hr><div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${fmtMoney(receiptSubtotal)}</span></div>${receiptDiscount>0?`<div style="display:flex;justify-content:space-between;"><span>Discount (${discountPercentLabel})</span><span>Applied</span></div>`:''}<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${fmtMoney(order.total)}</span></div><div class="center" style="font-size:9px;margin-top:6px;">${esc(order.paymentMethod||'')}</div>${footer?`<hr>${footer}`:''}</div>`;
   }
 
   return `${header}${s.receiptShowOrderMeta!==false?`<hr>${meta}`:''}<hr><table>${items}</table><hr>${totals}${footer?`<hr>${footer}`:''}`;
@@ -4457,7 +4447,7 @@ function testPrintReceiptFromSettings(){
   });
 
   const sample=receiptPreviewOrder();
-  const html=keepAmountsTogether(receiptHTML(sample));
+  const html=receiptHTML(sample);
   const selectedWidth=state.settings.printerWidth||"80mm";
 
   // The roll is 57.5/58mm wide, but the printer normally has only about
@@ -4486,8 +4476,8 @@ function testPrintReceiptFromSettings(){
     }
     #print-area .test-print-doc .receipt-header,
     #print-area .test-print-doc .receipt-footer{
-      width:auto !important;
-      max-width:100% !important;
+      width:${(selectedWidth==='57.5mm' || selectedWidth==='58mm') ? '58mm' : printableWidth} !important;
+      max-width:none !important;
       margin-left:0 !important;
       margin-right:0 !important;
       box-sizing:border-box !important;
@@ -4496,7 +4486,7 @@ function testPrintReceiptFromSettings(){
     #print-area .test-print-doc .receipt-header img{
       display:block !important;
       width:auto !important;
-      max-width:100% !important;
+      max-width:56mm !important;
       max-height:70px !important;
       margin:0 auto !important;
       object-fit:contain !important;
@@ -4582,7 +4572,7 @@ function packingSlipHTML(order){
   <tr><td colspan="2">Address: ${esc(order.address||'—')}</td></tr>
   </table>
   <hr>
-  <table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}</td></tr>${it.beverageSelection?`<tr><td style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</td></tr>`:''}${(it.modifiers||[]).length?`<tr><td style="padding-left:10px;">${esc(it.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</td></tr>`:''}${it.notes?`<tr><td style="padding-left:10px;">- ${esc(it.notes)}</td></tr>`:''}`).join("")}</table>
+  <table>${order.items.map(it=>`<tr><td>${it.qty}× ${esc(it.name)}</td></tr>${it.beverageSelection?`<tr><td style="padding-left:10px;">Beverage: ${esc(it.beverageSelection)}</td></tr>`:''}${(it.modifiers||[]).length?`<tr><td style="padding-left:10px;">${esc(it.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</td></tr>`:''}${it.notes?`<tr><td style="padding-left:10px;">- ${esc(it.notes)}</td></tr>`:''}`).join("")}</table>
   <hr>
   <table><tr><td>Payment Status</td><td class="right">${order.paymentMethod}</td></tr><tr><td class="bold">Total Due</td><td class="right bold">${fmtMoney(order.total)}</td></tr></table>
   `;
@@ -4843,8 +4833,14 @@ function bindGlobalEvents(){
 }
 
 /* ---- POS ---- */
+// "Cheese slice: 2 × Rs. 50.00 = Rs. 100.00" (amounts are per single item).
+function modifierPriceLabel(x){
+  const qty=Number(x.qty)||1, price=Number(x.price)||0;
+  if(price<=0) return x.name+(qty>1?' ×'+qty:'');
+  return x.name+': '+qty+' × '+fmtMoney(price)+' = '+fmtMoney(price*qty);
+}
 function addPOSCartLine(m,modifiers,notes=''){
-  const modifierKey=(modifiers||[]).map(x=>x.group+':'+x.name+'@'+(Number(x.price)||0)).join('|');
+  const modifierKey=(modifiers||[]).map(x=>x.group+':'+x.name+'@'+(Number(x.price)||0)+'x'+(Number(x.qty)||1)).join('|');
   const linePrice=getMenuItemPrice(m,view.posOrder.channel||"Direct")+(modifiers||[]).reduce((sum,x)=>sum+(Number(x.price)||0)*(Number(x.qty)||1),0);
   const existing=view.posCart.find(l=>l.menuItemId===m.id && (l.modifierKey||'')===modifierKey && !l.notes);
   if(existing) existing.qty++;
@@ -5031,7 +5027,7 @@ function renderPOS(){
       <div class="ticket-lines">
         ${cart.length? cart.map((l,idx)=>`
           <div class="ticket-line">
-            <div class="tl-name">${esc(l.name)}${l.beverageSelection?`<div class="notes" style="margin-top:2px;">Beverage: ${esc(l.beverageSelection)}</div>`:''}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+x.name+((Number(x.qty)||1)>1?' ×'+x.qty:'')).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
+            <div class="tl-name">${esc(l.name)}${l.beverageSelection?`<div class="notes" style="margin-top:2px;">Beverage: ${esc(l.beverageSelection)}</div>`:''}${(l.modifiers||[]).length?`<div class="notes" style="margin-top:2px;">${esc(l.modifiers.map(x=>x.group+': '+modifierPriceLabel(x)).join(' · '))}</div>`:''}<span class="notes">${esc(l.notes||'')}</span>
               <input type="text" placeholder="add item note…" data-line-note="${idx}" value="${esc(l.notes||'')}" style="margin-top:5px;font-size:11.5px;padding:5px 7px;">
             </div>
             <div class="qty-ctrl">
@@ -5163,6 +5159,7 @@ function bindPOSEvents(app){
     }
     view.posCart.forEach(line=>{
       const m=getMenuItem(line.menuItemId);
+      if(m) (line.modifiers||[]).forEach(x=>{ x.price=(channel==='Foodpanda' && Number(x.pandaPrice)>0)?Number(x.pandaPrice):(Number(x.directPrice??x.price)||0); });
       if(m) line.price=getMenuItemPrice(m,channel)+(line.modifiers||[]).reduce((sum,x)=>sum+((channel==='Foodpanda' && Number(x.pandaPrice)>0)?Number(x.pandaPrice):(Number(x.directPrice??x.price)||0))*(Number(x.qty)||1),0);
     });
     render();
